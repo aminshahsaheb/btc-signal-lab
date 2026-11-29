@@ -1,0 +1,50 @@
+name: Trend Setup v1 snapshot (public data; table, and paper track once E0 is published)
+# Triggered by a push that touches research/trend-setup/RUN_REQUEST_V1.txt on a research/trend-setup-* branch. Prints the v1 signal table for the last closed
+# daily bar and, only if specs/trend-setup/E0.txt exists, the v1 paper track since E0. UNPROVEN; see specs/trend-setup/SETUP_TREND_v1.md.
+on:
+  push:
+    branches:
+      - 'research/trend-setup-**'
+    paths:
+      - 'research/trend-setup/RUN_REQUEST_V1.txt'
+permissions:
+  contents: read
+concurrency:
+  group: trend-setup-run-v1
+  cancel-in-progress: false
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned numpy
+        run: python -m pip install numpy==2.5.3
+      - name: Frozen code hashes match CODE_SHA256_V1.txt and the specification
+        run: |
+          cd research/trend-setup && sha256sum -c CODE_SHA256_V1.txt && cd ../..
+          for h in $(cut -d' ' -f1 research/trend-setup/CODE_SHA256_V1.txt); do grep -q "$h" specs/trend-setup/SETUP_TREND_v1.md; done
+      - name: Synthetic tests must pass first
+        run: python -I -B research/trend-setup/test_trendsetup_v1.py
+      - name: v1 signal table for the last closed daily bar
+        run: python -I -B research/trend-setup/trendsetup_v1.py table --equity 10000 --out trendsetup_v1_out
+      - name: v1 paper track since E0 (only if E0 has been published)
+        run: |
+          if [ -f specs/trend-setup/E0.txt ]; then
+            python -I -B research/trend-setup/trendsetup_v1.py paper --e0 "$(tr -d '[:space:]' < specs/trend-setup/E0.txt)" --out trendsetup_v1_out
+          else
+            echo "E0 not published yet: no v1 paper track." | tee trendsetup_v1_out/paper_v1.md
+          fi
+      - name: Step summary
+        if: always()
+        run: |
+          for f in trendsetup_v1_out/table_v1.md trendsetup_v1_out/paper_v1.md; do if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trendsetup-v1-snapshot
+          path: trendsetup_v1_out/
+          retention-days: 30

@@ -1,0 +1,2 @@
+Trend Setup v1 snapshot requests. Touch this file to run .github/workflows/run-trend-setup-v1.yml (table now; paper track only after specs/trend-setup/E0.txt exists).
+requested: 2026-11-30 (first v1 table, same frozen v1 code; a snapshot, not evidence).
