@@ -439,12 +439,23 @@ class TestGapAware(unittest.TestCase):
         base = 1_600_000_000_000 // H * H
         row = lambda i, cl: [base + i * H, "10", "11", "9", "10", "1", cl]
         S.validate_bars("X", [row(0, base + H - 1), row(1, base + 2 * H - 1)], H, base + 10 * H)
-        for bad in ([row(0, base + H)], [row(0, base + H - 2)], [[base, "10", "11", "9", "10", "1"]], [row(0, "x")]):
+        # a row that is malformed (no close time, not a number) is refused outright; a single non-standard bar leaves nothing to use
+        for bad in ([[base, "10", "11", "9", "10", "1"]], [row(0, "x")], [row(0, base + H)]):
             with self.assertRaises(T.DataError):
                 S.validate_bars("X", bad, H, base + 10 * H)
         # a bar whose exchange close time is not before now is still forming and is dropped
         d = S.validate_bars("X", [row(0, base + H - 1), row(1, base + 2 * H - 1)], H, base + 2 * H - 1)
         self.assertEqual(len(d["t"]), 1)
+
+    def test_non_standard_close_time_bar_is_dropped_counted_and_becomes_a_gap(self):
+        base = 1_600_000_000_000 // H * H
+        rows = [[base + i * H, "10", "11", "9", "10", "1", base + (i + 1) * H - 1] for i in range(6)]
+        rows[3][6] = base + 3 * H + 1000  # shortened bar: closed 1000 ms into its hour
+        d = S.validate_bars("X", rows, H, base + 100 * H)
+        self.assertEqual(list(d["t"] // H - base // H), [0, 1, 2, 4, 5])
+        self.assertEqual((d["anomalous"], d["missing"]), (1, 1))
+        self.assertEqual(len(d["anomalous_first"]), 1)
+        # the dropped hour is a missing hour: a path that needs it is UNKNOWN_GAP (TestGapAware)
 
 
 class TestEpisodesCalendar(unittest.TestCase):

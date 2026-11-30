@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Strategy tester v2 (gap-aware). Same report as strategy_tester.py (v1, kept unchanged with its hash), with the three fixes the independent review of 2026-11-29 asked for (P1-03, P1-04):
-  1. validate_bars checks the exchange close-time field r[6]: it must equal open + interval - 1 ms and lie before now, otherwise the bar is refused (a shortened, partial or shifted bar is not silently accepted).
+  1. validate_bars checks the exchange close-time field r[6]: it must equal open + interval - 1 ms and lie before now; a bar that does not is dropped, counted as anomalous and listed (a shortened, partial or shifted bar is not silently
+     accepted), and the hour or day it occupied counts as missing.
   2. resolve() is gap-aware. The path of an alert is the 168 expected hourly bars after the reference bar. The array rows are NOT assumed to be consecutive hours: if an expected hour is missing before the first
      observed touch (or if nothing was touched and any hour of the window is missing), the outcome cannot be known and the trade is UNKNOWN_GAP. It is excluded from the statistics and counted separately.
      A missing hour AFTER the first observed touch does not matter. EXPIRED needs all 168 hours. PENDING only when the data ends before the window is complete and no hour before the data end is missing.
@@ -98,9 +99,11 @@ def validate_bars(symbol, rows, ms, now_ms):
         cl = np.array([int(r[6]) for r in rows], dtype=np.int64)  # exchange close time (ms of the last millisecond of the bar)
     except (TypeError, ValueError, IndexError) as e:
         raise T.DataError(f"{symbol}: malformed row ({e})")
-    if (cl != t + ms - 1).any():
-        raise T.DataError(f"{symbol}: close-time field differs from open + interval - 1 ms (partial, shortened or shifted bar)")
-    keep = cl < now_ms
+    # A bar whose exchange close time is not open + interval - 1 ms is partial, shortened or shifted: its high and low may not cover the whole interval. It is not used; it is counted
+    # (anomalous) and becomes a missing hour/day, so every path that depends on it is UNKNOWN_GAP. (The first v2 run refused the whole data set on such a bar; see STRATEGY_REQUEST_V2.txt.)
+    bad = cl != t + ms - 1
+    anomalous = [f"{iso_ms(int(a))} close {int(b)} (expected {int(a) + ms - 1})" for a, b in zip(t[bad], cl[bad])]
+    keep = (~bad) & (cl < now_ms)
     t, o, h, l, c = t[keep], o[keep], h[keep], l[keep], c[keep]
     if len(t) == 0:
         raise T.DataError(f"{symbol}: no closed bars")
@@ -111,7 +114,7 @@ def validate_bars(symbol, rows, ms, now_ms):
     dt = np.diff(t)
     if (dt < ms).any() or (t % ms != 0).any():
         raise T.DataError(f"{symbol}: duplicate, unordered or misaligned timestamps")
-    return dict(symbol=symbol, t=t, o=o, h=h, l=l, c=c, close_ms=t + ms - 1, missing=int(((dt // ms) - 1).sum()))
+    return dict(symbol=symbol, t=t, o=o, h=h, l=l, c=c, close_ms=t + ms - 1, missing=int(((dt // ms) - 1).sum()), anomalous=len(anomalous), anomalous_first=anomalous[:20])
 
 
 def array_hash(d):
@@ -382,8 +385,8 @@ def part_a(h1, d1):
     clean = [{k: (v if not isinstance(v, (np.floating, np.integer)) else v.item()) for k, v in t.items() if k != "j"} for t in trades]
     return dict(
         rules="ALERT_RULES_v1 Alert B (BREAK20D), spot BTCUSDT, 1h bars + completed daily bars, 24 h cooldown per side, stop 1R / target 2R / 168 h limit, cost 0.16% of ref, stop first on a shared bar",
-        h1=dict(bars=int(len(h1["t"])), first=iso_ms(h1["t"][0]), last=iso_ms(h1["t"][-1]), missing=h1["missing"], sha256=array_hash(h1)[:16]),
-        d1=dict(bars=int(len(d1["t"])), first=iso_ms(d1["t"][0])[:10], last=iso_ms(d1["t"][-1])[:10], missing=d1["missing"], sha256=array_hash(d1)[:16]),
+        h1=dict(bars=int(len(h1["t"])), first=iso_ms(h1["t"][0]), last=iso_ms(h1["t"][-1]), missing=h1["missing"], anomalous=h1.get("anomalous", 0), anomalous_first=h1.get("anomalous_first", []), sha256=array_hash(h1)[:16]),
+        d1=dict(bars=int(len(d1["t"])), first=iso_ms(d1["t"][0])[:10], last=iso_ms(d1["t"][-1])[:10], missing=d1["missing"], anomalous=d1.get("anomalous", 0), anomalous_first=d1.get("anomalous_first", []), sha256=array_hash(d1)[:16]),
         weeks=float(span_weeks), alerts_total=len(trades), alerts_per_week=dict(all=len(trades) / span_weeks, LONG=sum(t["side"] == "LONG" for t in trades) / span_weeks,
                                                                            SHORT=sum(t["side"] == "SHORT" for t in trades) / span_weeks),
         stats=stats, baseline=base_stats, by_year=by_year(trades), equity={"LONG": equity_curve(sub(trades, side="LONG")), "SHORT": equity_curve(sub(trades, side="SHORT")),
@@ -519,7 +522,8 @@ def summary_md(rep):
                 L.append(f"| {per} | {side} | {s['n']} | {s['pct_profitable']:.0%} | {f(s['mean_r'])} | {f(s['sum_r'], 1)} | {f(s['profit_factor'], 2)} | {s['equity_end']:.2f} | {s['equity_maxdd']:.0%} |")
     al = A["stats"]["all"]["both"]
     L += ["", f"UNKNOWN_GAP trades (path contains a missing hour, excluded from every statistic above): {al['unknown_gap']} of {A['alerts_total']}; PENDING: {al['pending']}",
-          f"1h data: {A['h1']['bars']} bars, {A['h1']['missing']} missing hours; 1d data: {A['d1']['bars']} bars, {A['d1']['missing']} missing days"]
+          f"1h data: {A['h1']['bars']} bars, {A['h1']['missing']} missing hours ({A['h1']['anomalous']} dropped for a non-standard close time); 1d data: {A['d1']['bars']} bars, {A['d1']['missing']} missing days ({A['d1']['anomalous']} dropped)"]
+    L += [f"- dropped 1h bar: {x}" for x in A["h1"]["anomalous_first"]] + [f"- dropped 1d bar: {x}" for x in A["d1"]["anomalous_first"]]
     b = A["baseline"]["all"]
     L += ["", f"baseline (same exits, entries unrelated to any signal): n {b['n']}, mean R net {f(b.get('mean_r'))}, % profitable {b.get('pct_profitable', float('nan')):.0%}", "", "### reproduction of the live alerts"]
     for r in A["reproduction"]:

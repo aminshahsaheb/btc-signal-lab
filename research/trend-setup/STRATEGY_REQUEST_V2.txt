@@ -2,7 +2,11 @@ Strategy tester v2 request (gap-aware rerun of the TradingView-style report; the
 requested: 2026-11-30 (second independent review, findings P1-03 and P1-04 of 2026-11-29)
 what it runs: strategy_tester_v2.py (hash in CODE_SHA256_STRATEGY_V2.txt; strategy_tester.py v1 stays unchanged with its own hash) on public Binance spot data, with the SAME fixed data end as v1 run 3
   (--now-ms 1795395600000 --asof-ms 1795392000000) so the bars are the same (expected data hashes: BTCUSDT 1h 633a20b4efe40168 and 1d ceaffead16b48874; v1 saw 128 missing hours).
-what changed against v1: (1) bars are refused unless the exchange close time equals open + interval - 1 ms; (2) an alert whose path has a missing hour before the first observed touch (or any missing hour when
+what changed against v1: (1) a bar whose exchange close time is not open + interval - 1 ms is dropped, counted and listed, and its hour or day counts as missing; (2) an alert whose path has a missing hour before the first observed touch (or any missing hour when
   nothing was touched) is UNKNOWN_GAP, excluded from every statistic and counted; (3) trend episodes that touch a missing day are INVALID_GAP, excluded and counted.
 stated before the run: description of the past, not evidence. No criterion and no verdict. The v1 statistics (455 alerts, +0.134R) stay marked invalid; the v2 numbers replace them only for reading, and the number of
   UNKNOWN_GAP trades is reported next to them. If the data hashes differ from the ones above, that is reported and the comparison with v1 is not made.
+
+rerun note 1 (2026-11-30): the first v2 run (commit 064bd94, tool sha256 3aae29b9..., Actions run 46497867410) refused the whole data set because at least one BTCUSDT bar from the exchange has a close time that is not
+  open + interval - 1 ms (error raised before any statistic). Which bar(s) is not known until the next run lists them. Run 2 changes only that handling: such a bar is dropped, counted and listed, and becomes a
+  missing hour/day (so every path that depends on it is UNKNOWN_GAP). Nothing else changed; no number from run 1 exists. The fixed data end is the same.
