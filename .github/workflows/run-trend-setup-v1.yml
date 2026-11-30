@@ -34,7 +34,12 @@ jobs:
       - name: v1 paper track since E0 (only if E0 has been published)
         run: |
           if [ -f specs/trend-setup/E0.txt ]; then
-            python -I -B research/trend-setup/trendsetup_v1.py paper --e0 "$(tr -d '[:space:]' < specs/trend-setup/E0.txt)" --out trendsetup_v1_out
+            # E0.txt: four lines E0=, STEP2_END_12M=, STEP2_END_24M=, STEP3_END= (exact UTC timestamps). A malformed file stops the job.
+            grep -Eq '^E0=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' specs/trend-setup/E0.txt
+            grep -Eq '^STEP3_END=[0-9]{4}-[0-9]{2}-[0-9]{2}T00:00:00Z$' specs/trend-setup/E0.txt
+            E0="$(grep '^E0=' specs/trend-setup/E0.txt | cut -d= -f2)"
+            END3="$(grep '^STEP3_END=' specs/trend-setup/E0.txt | cut -d= -f2)"
+            python -I -B research/trend-setup/trendsetup_v1.py paper --e0 "$E0" --end "$END3" --out trendsetup_v1_out
           else
             echo "E0 not published yet: no v1 paper track." | tee trendsetup_v1_out/paper_v1.md
           fi

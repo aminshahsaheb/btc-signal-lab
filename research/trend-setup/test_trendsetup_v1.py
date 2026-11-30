@@ -12,6 +12,7 @@ import trendsetup_v1 as V  # noqa: E402
 
 DAY = T.DAY_MS
 BASE = 1_700_000_000_000 // DAY * DAY
+C = T.C_SIDE
 
 
 def series(n, ret, skip=None, symbol="X"):
@@ -31,6 +32,15 @@ def series(n, ret, skip=None, symbol="X"):
 def calm_uptrend(n, seed):
     rng = np.random.default_rng(seed)
     return 0.01 + 0.001 * rng.standard_normal(n)
+
+
+def volshift(n, seed=1):
+    rng = np.random.default_rng(seed)
+    return 0.004 + np.where(np.arange(n) < 300, 0.01, 0.03) * rng.standard_normal(n)
+
+
+def cut(d, last_index):
+    return {k: (v[: last_index + 1] if isinstance(v, np.ndarray) else v) for k, v in d.items()}
 
 
 class Pin(unittest.TestCase):
@@ -59,11 +69,16 @@ class PolicyA(unittest.TestCase):
         ready = np.array([False, False, True, True, True, True])
         np.testing.assert_allclose(V.held_weight(sig, scale, ready), [0, 0, 0.3, 0.3, 0.3, 0.3])
 
+    def test_reset_flag_sets_a_fresh_target_even_when_the_signal_is_unchanged(self):
+        sig = np.full(6, 0.6)
+        scale = np.array([0.5, 0.4, 0.9, 0.3, 0.8, 0.7])
+        ready = np.ones(6, bool)
+        reset = np.array([False, False, False, True, False, False])
+        np.testing.assert_allclose(V.held_weight(sig, scale, ready, reset), [0.3, 0.3, 0.3, 0.18, 0.18, 0.18])
+
     def test_v0_rescales_daily_but_v1_does_not(self):
-        rng = np.random.default_rng(1)
         n = 400
-        ret = 0.004 + np.where(np.arange(n) < 300, 0.01, 0.03) * rng.standard_normal(n)
-        d = series(n, ret)
+        d = series(n, volshift(n))
         cc = V.coin_calc_v1(d)
         idx = np.arange(280, 399)
         sig_same = np.abs(np.diff(cc["sig"][idx])) <= 1e-9
@@ -71,7 +86,6 @@ class PolicyA(unittest.TestCase):
         v1_move = np.abs(np.diff(cc["wh"][idx])) > 1e-9
         self.assertGreaterEqual(int((v0_move & sig_same).sum()), 1, "fixture must show v0 re-scaling without a signal change")
         self.assertEqual(int((v1_move & sig_same).sum()), 0, "v1 must not move the weight when the signal is unchanged")
-        self.assertTrue(((cc["wh"] == 0) | (cc["sig"] > 0) | (cc["wh"] == cc["wh"])).all())
 
 
 class BoundaryEquality(unittest.TestCase):
@@ -91,40 +105,183 @@ class BoundaryEquality(unittest.TestCase):
         self.assertEqual(st[8], 0.0)  # 5.9 < min(l[6:8]) = 6: exit
 
 
-class MissingDays(unittest.TestCase):
-    N = 330
-    J = 309  # the open of bar 310 is missing for coin 0
+class GapState(unittest.TestCase):
+    """Second review P1-01: a calendar gap is a state transition. A coin that returns starts flat and gets a fresh target (TRADE), even if its signal is unchanged."""
 
-    def datas(self, skip):
-        out = {}
-        for i in range(5):
-            out[f"C{i}"] = series(self.N, calm_uptrend(self.N, 10 + i), skip=skip if i == 0 else None, symbol=f"C{i}")
-        return out
+    n = 400
 
-    def test_denominator_is_fixed_at_decision_time_and_missing_price_earns_zero(self):
-        datas = self.datas([310])
+    def setUp(self):
+        self.ret = volshift(self.n)
+        self.full = series(self.n, self.ret)
+        self.cc = V.coin_calc_v1(self.full)
+
+    def pick(self, same_signal, length):
+        """A gap start g such that, with bars g..g+length-1 removed (indicators are recomputed on the observed bars, as in v0), the first bar after the gap has the same (or a different)
+        signal as the last bar before it AND a fresh target that differs from the weight held before the gap."""
+        for g in range(T.WARMUP_BARS + 5, self.n - 12):
+            d = series(self.n, self.ret, skip=list(range(g, g + length)))
+            cg = V.coin_calc_v1(d)
+            k = int(np.where(d["t"] == BASE + (g + length) * DAY)[0][0])
+            same = abs(cg["sig"][k] - cg["sig"][k - 1]) <= 1e-9
+            fresh = cg["sig"][k] * cg["scale"][k]
+            if cg["wh"][k - 1] > 0 and cg["sig"][k] > 0 and same == same_signal and abs(fresh - cg["wh"][k - 1]) > 1e-4:
+                return g
+        self.fail("fixture has no suitable gap position")
+
+    def check_table(self, g, length):
+        d = series(self.n, self.ret, skip=list(range(g, g + length)))
+        cg = V.coin_calc_v1(d)
+        k = int(np.where(d["t"] == BASE + (g + length) * DAY)[0][0])  # first observed bar after the gap
+        self.assertTrue(cg["reset"][k])
+        self.assertTrue(cg["changed"][k], "the first bar after a gap is a TRADE bar")
+        fresh = cg["sig"][k] * cg["scale"][k]
+        self.assertAlmostEqual(cg["wh"][k], fresh, places=12, msg="the returning coin gets a fresh target, not the weight held before the gap")
+        self.assertGreater(abs(fresh - cg["wh"][k - 1]), 1e-4, "fixture must separate the fresh target from the old held weight")
+        row = lambda last, asof_bar: V.table_rows({"X": cut(d, last)}, BASE + (asof_bar + 1) * DAY)[0][0]
+        r_back = row(k, g + length)
+        self.assertEqual(r_back["action"], "TRADE")
+        self.assertAlmostEqual(r_back["w_coin"], fresh, places=12)
+        r_next = row(k + 1, g + length + 1)
+        self.assertEqual(r_next["action"], "HOLD")
+        self.assertAlmostEqual(r_next["w_coin"], fresh, places=12)
+        r_stale = row(k - 1, g)  # the data ends at the last bar before the gap; the last closed day has no bar
+        self.assertEqual(r_stale["action"], "FLAT")
+        self.assertEqual(r_stale["w_coin"], 0.0)
+
+    def test_one_day_gap_same_signal(self):
+        self.check_table(self.pick(True, 1), 1)
+
+    def test_one_day_gap_changed_signal(self):
+        self.check_table(self.pick(False, 1), 1)
+
+    def test_multi_day_gap_same_signal(self):
+        self.check_table(self.pick(True, 4), 4)
+
+    def test_multi_day_gap_changed_signal(self):
+        self.check_table(self.pick(False, 4), 4)
+
+    def test_paper_track_charges_exit_on_first_stale_day_and_entry_on_return(self):
+        # five calm uptrend coins: every weight is 1.0 and constant, so the cost difference isolates the coin with the gap
+        N, g, length = 340, 310, 3  # coin 0 has no bars 310, 311, 312
+        datas = {f"C{i}": series(N, calm_uptrend(N, 10 + i), skip=list(range(g, g + length)) if i == 0 else None, symbol=f"C{i}") for i in range(5)}
+        e0 = BASE + 300 * DAY
+        r_cost = V.paper_track(datas, e0_ms=e0, start_flat=False)
+        r_free = V.paper_track(datas, e0_ms=e0, c_side=0.0, start_flat=False)
+        diff = r_free["R"] - r_cost["R"]
+        for j in range(301, 330):
+            expect = 0.0
+            if j == g + 1:
+                expect = C * 1.0 / 5  # first day without a decision bar (bar g missing at decision time): exit, weight 1.0 -> 0 on coin 0
+            if j == g + length + 1:
+                expect = C * 1.0 / 5  # first day after the return bar (bar g+length) is the decision bar: entry from flat to the fresh target 1.0
+            self.assertAlmostEqual(diff[j], expect, places=12, msg=f"cost difference on day {j}")
+        # no exit and no entry cost is charged on any other day: the sum of all cost differences is exactly one round trip on one slice
+        self.assertAlmostEqual(float(np.nansum(diff[301:330])), 2 * C / 5, places=12)
+
+
+class FixedDenominator(unittest.TestCase):
+    """Second review P2-02: a stale coin is cash and stays in the denominator; the other coins are not up-sized."""
+
+    N = 340
+
+    def datas(self, skip, stale_coins=(0,)):
+        return {f"C{i}": series(self.N, calm_uptrend(self.N, 10 + i), skip=skip if i in stale_coins else None, symbol=f"C{i}") for i in range(5)}
+
+    def test_missing_price_earns_zero_and_stale_coin_is_cash_with_the_denominator_unchanged(self):
+        datas = self.datas([310, 311])  # coin 0 has no bars 310 and 311
         G = V.grid(datas)
-        res = V.paper_track(datas, e0_ms=BASE + 300 * DAY, start_flat=False)
+        res = V.paper_track(datas, e0_ms=BASE + 300 * DAY, c_side=0.0, start_flat=False)
         O = G["O"]
-        for j, in_denominator in ((309, True), (310, True), (311, False)):
-            ro = np.nan_to_num(O[j + 1] / O[j] - 1.0)
-            w = np.nan_to_num(G["W"][j - 1])
-            w_prev = np.nan_to_num(G["W"][j - 2])
-            act = G["ready"][j - 1] == 1.0
-            self.assertEqual(bool(act[0]), in_denominator, f"day {j}: coin 0 active at decision time")
-            exp = float(np.where(act, w * ro - T.C_SIDE * np.abs(w - w_prev), 0.0).sum() / act.sum())
-            self.assertAlmostEqual(res["R"][j], exp, places=12)
-        # day 309: coin 0 is in the denominator (5) although its next open is missing, so its zero return pulls the average down
-        ro4 = np.nan_to_num(O[310] / O[309] - 1.0)
-        self.assertAlmostEqual(res["R"][309], float(ro4[1:].sum() / 5), places=9)
+        ro = lambda j: np.nan_to_num(O[j + 1] / O[j] - 1.0)
+        # day 309: decision bar 308 exists; open of bar 310 is missing -> coin 0 earns 0, denominator 5
+        self.assertAlmostEqual(res["R"][309], float(ro(309)[1:].sum() / 5), places=12)
+        # day 310: bar 309 exists (active), opens 310 and 311 missing -> 0
+        self.assertAlmostEqual(res["R"][310], float(ro(310)[1:].sum() / 5), places=12)
+        # day 311: decision bar 310 is missing -> coin 0 is stale: cash, still in the denominator (5, not 4)
+        self.assertAlmostEqual(res["R"][311], float(ro(311)[1:].sum() / 5), places=12)
+        self.assertNotAlmostEqual(res["R"][311], float(ro(311)[1:].sum() / 4), places=6)
+        # day 312: decision bar 311 missing -> still stale
+        self.assertAlmostEqual(res["R"][312], float(ro(312)[1:].sum() / 5), places=12)
+        # day 313: decision bar 312 exists -> back, fresh target 1.0, return O[314]/O[313]-1
+        self.assertAlmostEqual(res["R"][313], float(ro(313).sum() / 5), places=12)
+
+    def test_day_with_fewer_than_three_active_coins_is_not_counted(self):
+        datas = self.datas([320], stale_coins=(0, 1, 2))  # three of five coins miss bar 320 -> two active at decision bar 320 (day 321)
+        res = V.paper_track(datas, e0_ms=BASE + 300 * DAY, start_flat=False)
+        self.assertTrue(np.isnan(res["R"][321]))
+        self.assertTrue(np.isfinite(res["R"][320]) and np.isfinite(res["R"][322]))
+
+    def test_delisted_coin_stays_cash_and_exit_cost_is_charged_once(self):
+        N = self.N
+        datas = {f"C{i}": series(N if i else 315, calm_uptrend(N, 10 + i)) for i in range(5)}  # coin 0 ends at bar 314
+        datas = {f"C{i}": dict(d, symbol=f"C{i}") for i, d in enumerate(datas.values())}
+        e0 = BASE + 300 * DAY
+        r_cost = V.paper_track(datas, e0_ms=e0, start_flat=False)
+        r_free = V.paper_track(datas, e0_ms=e0, c_side=0.0, start_flat=False)
+        diff = r_free["R"] - r_cost["R"]
+        self.assertAlmostEqual(float(np.nansum(diff[301:338])), C * 1.0 / 5, places=12)  # one exit, no entry, nothing else
+        G = V.grid(datas)
+        for j in (320, 330):
+            ro = np.nan_to_num(G["O"][j + 1] / G["O"][j] - 1.0)
+            self.assertAlmostEqual(r_free["R"][j], float(ro[1:].sum() / 5), places=12, msg="the delisted slice stays in the denominator and earns zero")
 
     def test_no_missing_data_equals_a_plain_equal_weight_average(self):
         datas = self.datas(None)
         G = V.grid(datas)
-        res = V.paper_track(datas, e0_ms=BASE + 300 * DAY, start_flat=False)
+        res = V.paper_track(datas, e0_ms=BASE + 300 * DAY, c_side=0.0, start_flat=False)
         j = 309
         ro = G["O"][j + 1] / G["O"][j] - 1.0
         self.assertAlmostEqual(res["R"][j], float((np.nan_to_num(G["W"][j - 1]) * ro).sum() / 5), places=12)
+
+
+class E0Timing(unittest.TestCase):
+    """Second review P1-02: a day counts only if the decision that created its weight (the close of the previous bar) is strictly after the exact E0 instant."""
+
+    N = 340
+
+    def datas(self):
+        return {f"C{i}": series(self.N, calm_uptrend(self.N, 10 + i), symbol=f"C{i}") for i in range(5)}
+
+    def test_first_counted_day_follows_the_decision_strictly_after_e0(self):
+        datas = self.datas()
+        t300 = BASE + 300 * DAY
+        # the decision for day j is made at t[j] (the close of bar j-1); it must be > E0
+        for e0, first in ((t300 - 1, 300), (t300, 301), (t300 + 1, 301), (t300 + 5 * 3600 * 1000, 301), (t300 + DAY - 1, 301), (t300 + DAY, 302)):
+            res = V.paper_track(datas, e0_ms=e0)
+            self.assertEqual(res["first"], first, f"E0 = t300 + {e0 - t300} ms")
+            self.assertTrue(np.isnan(res["R"][first - 1]) and np.isfinite(res["R"][first]))
+
+    def test_account_starts_flat_with_a_fresh_target_at_the_first_eligible_decision(self):
+        n = 400
+        datas = {f"C{i}": series(n, volshift(n, 1 + i), symbol=f"C{i}") for i in range(5)}
+        cc = V.coin_calc_v1(datas["C0"])
+        b = next(b for b in range(T.WARMUP_BARS + 40, n - 5) if cc["sig"][b] > 0 and abs(cc["wh"][b] - cc["sig"][b] * cc["scale"][b]) > 1e-3 and not cc["changed"][b])
+        e0 = BASE + b * DAY  # the first decision strictly after E0 is the close of bar b
+        G = V.grid(datas, e0)
+        a = G["names"].index("C0")
+        self.assertAlmostEqual(G["W"][b, a], cc["sig"][b] * cc["scale"][b], places=12, msg="fresh target at the first eligible decision")
+        self.assertGreater(abs(G["W"][b, a] - cc["wh"][b]), 1e-3, "it is NOT the weight held from a pre-E0 decision")
+        res = V.paper_track(datas, e0_ms=e0)
+        self.assertEqual(res["first"], b + 1)
+        # the first counted day enters from cash: entry cost on the fresh weights of all five coins
+        r_free = V.paper_track(datas, e0_ms=e0, c_side=0.0)
+        w = np.nan_to_num(G["W"][b])
+        self.assertAlmostEqual(r_free["R"][b + 1] - res["R"][b + 1], C * float(np.abs(w).sum() / 5), places=12)
+
+    def test_exact_utc_timestamp_is_required(self):
+        with self.assertRaises(SystemExit):
+            V.parse_ts("2026-12-01")
+        self.assertEqual(V.parse_ts("2026-12-01T09:13:22Z"), 1796116402000)
+
+    def test_end_is_exclusive_and_counts_the_decision_day(self):
+        datas = self.datas()
+        e0 = BASE + 300 * DAY
+        end = BASE + 320 * DAY
+        res = V.paper_track(datas, e0_ms=e0, end_ms=end)
+        self.assertTrue(np.isfinite(res["R"][319]))
+        self.assertTrue(np.isnan(res["R"][320]), "a day whose open time equals the end is outside the window")
+        self.assertEqual(res["counted_days"], 19)
+        self.assertEqual(res["calendar_days"], 19)
 
 
 class Causality(unittest.TestCase):
@@ -133,11 +290,7 @@ class Causality(unittest.TestCase):
         datas = {f"C{i}": series(N, 0.002 + 0.02 * np.random.default_rng(100 + i).standard_normal(N), skip=[305] if i == 1 else None, symbol=f"C{i}") for i in range(6)}
         full = V.paper_track(datas, e0_ms=BASE + 290 * DAY)
         for j in (295, 306, 312):
-            cut = {}
-            for s, d in datas.items():
-                k = d["t"] <= BASE + (j + 2) * DAY
-                cut[s] = {key: (v[k] if isinstance(v, np.ndarray) else v) for key, v in d.items()}
-            part = V.paper_track(cut, e0_ms=BASE + 290 * DAY)
+            part = V.paper_track({s: cut(d, int(np.searchsorted(d["t"], BASE + (j + 2) * DAY, side="right")) - 1) for s, d in datas.items()}, e0_ms=BASE + 290 * DAY)
             for key in ("R", "Rb", "Rh"):
                 self.assertAlmostEqual(full[key][j], part[key][j], places=12, msg=f"{key} day {j}")
 
@@ -156,24 +309,36 @@ class BuyAndHold(unittest.TestCase):
         O = G["O"]
         last_open = O[len(G["t"]) - 1]
         final = float(np.nanprod(1.0 + res["Rh"]))
-        expected = (1.0 - T.C_SIDE) * float((last_open / O[first]).sum() / 3)
+        expected = (1.0 - C) * float((last_open / O[first]).sum() / 3)
+        self.assertAlmostEqual(final, expected, places=9)
+
+    def test_a_coin_whose_data_ends_is_marked_at_its_last_observed_open(self):
+        n = 300
+        up = np.zeros(n)
+        up[250:] = 0.01
+        a, b, c = series(n, up, symbol="A"), series(n, up, symbol="B"), series(n, np.zeros(n), symbol="C")
+        b = dict(cut(b, 289), symbol="B")  # B stops after bar 289
+        datas = {"A": a, "B": b, "C": c}
+        e0 = BASE + 280 * DAY
+        res = V.paper_track(datas, e0_ms=e0)
+        first = res["first"]
+        final = float(np.nanprod(1.0 + res["Rh"]))
+        # B's last observed open is its bar 289 open; it stays at that value (no further return, no exit cost, no loss modelled)
+        expected = (1.0 - C) * ((a["o"][-1] / a["o"][first - 0]) + (b["o"][-1] / b["o"][first - 0]) + (c["o"][-1] / c["o"][first - 0])) / 3
         self.assertAlmostEqual(final, expected, places=9)
 
 
 class TableRows(unittest.TestCase):
     def test_trade_on_change_hold_after_stale_is_flat(self):
         n = 400
-        rng = np.random.default_rng(1)
-        ret = 0.004 + np.where(np.arange(n) < 300, 0.01, 0.03) * rng.standard_normal(n)
-        full = series(n, ret)
+        full = series(n, volshift(n))
         cc = V.coin_calc_v1(full)
         ch = [i for i in range(T.WARMUP_BARS + 1, n - 2) if cc["changed"][i] and not cc["changed"][i + 1]]
         self.assertTrue(ch, "fixture needs a signal change followed by a quiet day")
         i = ch[0]
 
         def row(last_index, asof_bar):
-            d = {k: (v[: last_index + 1] if isinstance(v, np.ndarray) else v) for k, v in full.items()}
-            rows, nact = V.table_rows({"X": d}, BASE + (asof_bar + 1) * DAY)
+            rows, nact = V.table_rows({"X": cut(full, last_index)}, BASE + (asof_bar + 1) * DAY)
             return rows[0]
 
         self.assertEqual(row(i, i)["action"], "TRADE")
@@ -183,6 +348,18 @@ class TableRows(unittest.TestCase):
         self.assertFalse(stale["fresh"])
         self.assertEqual(stale["action"], "FLAT")
         self.assertEqual(stale["w_coin"], 0.0)
+
+    def test_slice_denominator_counts_members_not_only_active_coins(self):
+        n = 330
+        datas = {f"C{i}": series(n, calm_uptrend(n, 10 + i), symbol=f"C{i}") for i in range(4)}
+        datas["C3"] = cut(datas["C3"], n - 4)  # C3 stale for the as-of day
+        rows, nact = V.table_rows(datas, BASE + n * DAY)
+        self.assertEqual(nact, 3)
+        self.assertTrue(all(r["n_members"] == 4 for r in rows))
+        live = [r for r in rows if r["ready"]]
+        for r in live:
+            self.assertAlmostEqual(r["w_eq"], r["w_coin"] / 4, places=12)  # not /3: the stale coin's slice is cash, nobody is up-sized
+        self.assertEqual([r["w_eq"] for r in rows if not r["ready"]], [0.0])
 
 
 if __name__ == "__main__":

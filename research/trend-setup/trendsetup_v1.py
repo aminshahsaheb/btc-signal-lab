@@ -7,12 +7,17 @@ rule or the manual routine disagree. v0 is NOT edited: its code, hashes, T0 and 
   2. Missing-data policy: the set of active coins for a day is fixed at the decision time (the close of the previous bar). A coin that is active at that time and has
      no price for the return interval earns zero for that interval but stays in the denominator (v0 dropped it from the denominator, using a future price to decide).
   3. Benchmarks get exact names and a raw equal-weight buy-and-hold series is added.
+  4. (second review, 2026-11-30) A calendar gap is an explicit state transition: a coin that comes back after a missing day starts flat and receives a fresh target
+     weight (a TRADE row; entry cost charged; the exit cost is charged on the first stale day). The denominator is the number of MEMBER coins (coins that have been ready at least once up to the decision bar); a stale member
+     is cash and earns zero, it does not shrink the denominator.
+  5. (second review, 2026-11-30) E0 is an exact UTC timestamp. A day counts only if the decision that created its weight (the close of the previous bar) is strictly after E0;
+     the paper account starts flat and every coin's target is set afresh at the first eligible decision (the held weight of an earlier, pre-E0 decision is never carried in).
 The Donchian states, vol30, the 0.50 cap, the 260-bar warm-up, the universe and the 0.08% per side cost are imported unchanged from trendsetup.py, whose SHA-256 is
 pinned below (a mismatch stops the program).
 
 UNPROVEN. Tests are synthetic and written by the author of this code; there is no independent review of v1 yet.
 Run: python -I -B research/trend-setup/trendsetup_v1.py table [--equity N] [--out DIR] [--asof-ms MS]
-     python -I -B research/trend-setup/trendsetup_v1.py paper --e0 YYYY-MM-DD [--out DIR]
+     python -I -B research/trend-setup/trendsetup_v1.py paper --e0 YYYY-MM-DDTHH:MM:SSZ [--end YYYY-MM-DDTHH:MM:SSZ] [--out DIR]
 """
 from __future__ import annotations
 
@@ -48,9 +53,10 @@ def check_v0_pin(path=None):
 
 
 # ----------------------------------------------------------------------------- execution policy A
-def held_weight(sig, scale, ready):
-    """Target weight inside the coin's own slice under policy A. The weight is (re)set to signal x scale on the first ready bar and on every bar where the signal differs
-    from the previous bar's signal; on all other ready bars the previous target is kept. Not ready: 0. (If scale is 0 at a change, the target is 0 until the next change.)"""
+def held_weight(sig, scale, ready, reset=None):
+    """Target weight inside the coin's own slice under policy A. The weight is (re)set to signal x scale on the first ready bar, on every bar where the signal differs
+    from the previous bar's signal and on every bar flagged in 'reset' (a bar after a calendar gap, or the first decision after E0); on all other ready bars the previous
+    target is kept. Not ready: 0. (If scale is 0 at a change, the target is 0 until the next change.)"""
     n = len(sig)
     w = np.zeros(n)
     cur = 0.0
@@ -58,31 +64,47 @@ def held_weight(sig, scale, ready):
         if not ready[i]:
             cur = 0.0
             continue
-        changed = (i == 0) or (not ready[i - 1]) or abs(float(sig[i]) - float(sig[i - 1])) > EPS
+        changed = (i == 0) or (not ready[i - 1]) or abs(float(sig[i]) - float(sig[i - 1])) > EPS or (reset is not None and bool(reset[i]))
         if changed:
             cur = float(sig[i]) * float(scale[i])
         w[i] = cur
     return w
 
 
-def coin_calc_v1(d):
-    """v0's per-bar arrays plus the policy-A target weight 'wh' and the flag 'changed' (a TRADE day)."""
+def reset_flags(t, e0_ms=None):
+    """Bars at which the execution state restarts: the first bar after a calendar gap (the previous observed bar is not exactly one day earlier) and, if e0_ms is
+    given, the first bar whose decision time (its close, open + one day) is strictly after e0_ms."""
+    t = np.asarray(t)
+    reset = np.zeros(len(t), dtype=bool)
+    if len(t) > 1:
+        reset[1:] = np.diff(t) != DAY_MS
+    if e0_ms is not None:
+        k = np.nonzero(t + DAY_MS > e0_ms)[0]
+        if len(k):
+            reset[k[0]] = True
+    return reset
+
+
+def coin_calc_v1(d, e0_ms=None):
+    """v0's per-bar arrays plus the policy-A target weight 'wh' and the flag 'changed' (a TRADE day: signal change, first ready bar, return after a gap, first decision after E0)."""
     cc = T.coin_calc(d)
     sig, scale, ready = cc["sig"], cc["scale"], cc["ready"]
-    wh = held_weight(sig, scale, ready)
+    reset = reset_flags(d["t"], e0_ms)
+    wh = held_weight(sig, scale, ready, reset)
     n = len(sig)
     changed = np.zeros(n, dtype=bool)
     for i in range(n):
         if ready[i]:
-            changed[i] = (i == 0) or (not ready[i - 1]) or abs(float(sig[i]) - float(sig[i - 1])) > EPS
+            changed[i] = (i == 0) or (not ready[i - 1]) or abs(float(sig[i]) - float(sig[i - 1])) > EPS or bool(reset[i])
     cc = dict(cc)
     cc["wh"] = wh
     cc["changed"] = changed
+    cc["reset"] = reset
     return cc
 
 
 # ----------------------------------------------------------------------------- calendar grid and paper track (missing-data policy)
-def grid(datas):
+def grid(datas, e0_ms=None):
     names = sorted(datas)
     t_min = min(int(datas[s]["t"][0]) for s in names)
     t_max = max(int(datas[s]["t"][-1]) for s in names)
@@ -90,13 +112,14 @@ def grid(datas):
     O, W, B, R = (np.full((Tn, len(names)), np.nan) for _ in range(4))
     for a, s in enumerate(names):
         d = datas[s]
-        cc = coin_calc_v1(d)
+        cc = coin_calc_v1(d, e0_ms)
         idx = ((d["t"] - t_min) // DAY_MS).astype(int)
         O[idx, a] = d["o"]
         W[idx, a] = cc["wh"]
         B[idx, a] = np.where(cc["ready"], cc["scale"], 0.0)
         R[idx, a] = np.where(cc["ready"], 1.0, 0.0)
-    return dict(names=names, t=t_min + DAY_MS * np.arange(Tn, dtype=np.int64), O=O, W=W, B=B, ready=R)
+    member = np.maximum.accumulate(np.nan_to_num(R), axis=0)  # 1.0 from the first ready bar on (a stale or delisted coin stays a member: its slice is cash)
+    return dict(names=names, t=t_min + DAY_MS * np.arange(Tn, dtype=np.int64), O=O, W=W, B=B, ready=R, member=member)
 
 
 def _ffill(col):
@@ -110,36 +133,49 @@ def _ffill(col):
     return out
 
 
-def paper_track(datas, e0_ms, c_side=T.C_SIDE, start_flat=True):
-    """Daily equal-weight portfolio returns, open j to open j+1, weights decided at the close of j-1; only days with open time >= e0_ms count.
+def paper_track(datas, e0_ms, end_ms=None, c_side=T.C_SIDE, start_flat=True):
+    """Daily portfolio returns, open j to open j+1, weights decided at the close of bar j-1 (decision time t[j]).
+    A day counts only if E0 < t[j] (the decision is strictly after E0) and, when end_ms is given, t[j] < end_ms (the end is exclusive).
     R = the rule under policy A. Rb = always-long, volatility-scaled comparator (weight = scale every day, same coins and costs).
     Rh = raw equal-weight buy-and-hold of the coins active at the first counted decision, no rebalancing, entry cost paid once.
-    Active set of day j = coins whose previous bar was ready (known at the decision time); a missing price gives a zero return, not a smaller denominator."""
-    G = grid(datas)
-    O, W, B, ready, t = G["O"], G["W"], G["B"], G["ready"], G["t"]
+    Active set of day j = coins whose previous bar was ready (known at the decision time). Denominator = number of MEMBER coins at the decision time (ready at least once up to bar j-1):
+    a member without an active bar (stale) is cash, earns zero and stays in the denominator; a missing price for an active coin gives a zero return. A coin entering or leaving the active set
+    is charged the cost of the weight change (entry on return, exit on the first stale day). Rh marks a coin whose open is missing at its last observed open (a delisting to a price near zero is not modelled)."""
+    G = grid(datas, e0_ms)
+    O, W, B, ready, member, t = G["O"], G["W"], G["B"], G["ready"], G["member"], G["t"]
     Tn = len(t)
     Wf, Bf = np.nan_to_num(W), np.nan_to_num(B)
+    act_all = ready == 1.0  # NaN (no bar) compares False: a stale coin is flat
+
+    def eff(M, j):  # weight actually held over day j: decided at the close of bar j-1, zero if the coin is not active then
+        return np.where(act_all[j - 1], M[j - 1], 0.0)
+
     R, Rb, Rh = (np.full(Tn, np.nan) for _ in range(3))
     first = None
+    calendar = 0
     for j in range(2, Tn - 1):
-        if t[j] < e0_ms:
+        if t[j] <= e0_ms:
             continue
-        act = ready[j - 1] == 1.0  # NaN (no bar at j-1) compares False: stale coins are flat and not in the denominator
-        n = int(act.sum())
-        if n < T.MIN_ACTIVE:
+        if end_ms is not None and t[j] >= end_ms:
+            break
+        calendar += 1
+        if int(act_all[j - 1].sum()) < T.MIN_ACTIVE:
             continue
         if first is None:
             first = j
+        nm = int((member[j - 1] == 1.0).sum())
         ro = np.nan_to_num(O[j + 1] / O[j] - 1.0)  # missing open on either side: zero return for the interval
-        w1, w2 = Wf[j - 1], (np.zeros_like(Wf[j - 2]) if (start_flat and j == first) else Wf[j - 2])
-        b1, b2 = Bf[j - 1], (np.zeros_like(Bf[j - 2]) if (start_flat and j == first) else Bf[j - 2])
-        R[j] = float(np.where(act, w1 * ro - c_side * np.abs(w1 - w2), 0.0).sum() / n)
-        Rb[j] = float(np.where(act, b1 * ro - c_side * np.abs(b1 - b2), 0.0).sum() / n)
+        for M, out in ((Wf, R), (Bf, Rb)):
+            w1 = eff(M, j)
+            w2 = np.zeros_like(w1) if (start_flat and j == first) else eff(M, j - 1)
+            out[j] = float((w1 * ro - c_side * np.abs(w1 - w2)).sum() / nm)
     if first is not None:
-        hold_set = ready[first - 1] == 1.0
+        hold_set = act_all[first - 1]
         k = int(hold_set.sum())
         Of = np.column_stack([_ffill(O[:, a]) for a in range(O.shape[1])])
         for j in range(first, Tn - 1):
+            if end_ms is not None and t[j] >= end_ms:
+                break
             base = Of[first]
             with np.errstate(divide="ignore", invalid="ignore"):
                 v0 = np.where(hold_set, Of[j] / base, 0.0).sum() / k
@@ -148,12 +184,13 @@ def paper_track(datas, e0_ms, c_side=T.C_SIDE, start_flat=True):
             if j == first and start_flat:
                 r = (1.0 + r) * (1.0 - c_side) - 1.0
             Rh[j] = r
-    return dict(t=t, R=R, Rb=Rb, Rh=Rh, first=first)
+    return dict(t=t, R=R, Rb=Rb, Rh=Rh, first=first, calendar_days=calendar, counted_days=int(np.isfinite(R).sum()))
 
 
 # ----------------------------------------------------------------------------- today's table
 def table_rows(datas, asof_ms):
-    """Rows for the last CLOSED bar. 'action' is TRADE when the signal changed (or the coin just became ready), else HOLD: keep the weight set at the last change."""
+    """Rows for the last CLOSED bar. 'action' is TRADE when the signal changed (or the coin just became ready, or it came back after a missing day), else HOLD: keep the weight set at the last change.
+    Returns (rows, n_active). Each row carries n_members: the fixed slice denominator (coins ready at least once); a stale member is FLAT and its slice is cash."""
     last_t = asof_ms - DAY_MS
     rows = []
     for s in sorted(datas):
@@ -162,12 +199,14 @@ def table_rows(datas, asof_ms):
         fresh = int(d["t"][-1]) == last_t
         i = len(d["c"]) - 1
         ok = bool(fresh and cc["ready"][i] and np.isfinite(cc["vol"][i]))
-        rows.append(dict(symbol=s, fresh=fresh, ready=ok, close=float(d["c"][i]), states="".join(str(int(x)) for x in cc["S"][i]), sig=float(cc["sig"][i]),
+        rows.append(dict(symbol=s, fresh=fresh, ready=ok, member=bool(cc["ready"].any()), close=float(d["c"][i]), states="".join(str(int(x)) for x in cc["S"][i]), sig=float(cc["sig"][i]),
                          prev_sig=float(cc["sig"][i - 1]) if i > 0 else float("nan"), vol=float(cc["vol"][i]), scale=float(cc["scale"][i]),
                          w_coin=float(cc["wh"][i]) if ok else 0.0, action=("TRADE" if cc["changed"][i] else "HOLD") if ok else "FLAT"))
     n = sum(r["ready"] for r in rows)
+    nm = sum(r["member"] for r in rows)
     for r in rows:
-        r["w_eq"] = r["w_coin"] / n if n else 0.0
+        r["n_members"] = nm
+        r["w_eq"] = r["w_coin"] / nm if nm else 0.0
     return rows, n
 
 
@@ -177,14 +216,14 @@ def render_table(rows, n, asof_ms, equity, notes, code_sha):
     L = [f"# Trend Setup v1: signal table for the daily bar closed {day} UTC ({VERSION})", "",
          "**UNPROVEN: attention and record-keeping only. Not a recommendation. Nothing here is validated; tests are synthetic and by the same author.**", "",
          f"v1 code sha256: `{code_sha}`  (v0 primitives pinned: `{V0_SHA256}`)",
-         f"Active coins: {n} of {len(rows)}. Sum of target weights: {tot * 100:.1f}% of equity (rest in cash). Equity used for the notional column: {equity:,.0f}.", "",
-         "| coin | close | states (N=10,20,30,55,100) | signal | prev signal | vol30 (ann.) | scale today | target weight in own slice | % of equity (all active coins) | notional | action |",
+         f"Active coins: {n} of {len(rows)} (slice denominator M = {rows[0]['n_members'] if rows else 0}: a stale coin is cash, its slice is not redistributed). Sum of target weights: {tot * 100:.1f}% of equity (rest in cash). Equity used for the notional column: {equity:,.0f}.", "",
+         "| coin | close | states (N=10,20,30,55,100) | signal | prev signal | vol30 (ann.) | scale today | target weight in own slice | % of equity (slice 1/M) | notional | action |",
          "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         act = r["action"] if r["fresh"] else "FLAT (stale: no bar for the last closed day)"
         L.append(f"| {r['symbol']} | {r['close']:.6g} | {r['states']} | {r['sig']:.1f} | {r['prev_sig']:.1f} | {r['vol']:.2f} | {r['scale']:.2f} | {r['w_coin']:.2f} | "
                  f"{r['w_eq'] * 100:.1f}% | {r['w_eq'] * equity:,.0f} | {act} |")
-    L += ["", "TRADE = the signal changed: set the position to the target weight shown. HOLD = keep the position you set at the last change; do NOT resize it for today's volatility (policy A).",
+    L += ["", "TRADE = the signal changed, the coin just became ready, or it came back after a missing day (it starts flat): set the position to the target weight shown. HOLD = keep the position you set at the last change; do NOT resize it for today's volatility (policy A).",
           "If you trade only M of these coins, give each coin a slice of equity/M and size it by the 'target weight in own slice' column; fewer coins means less diversification and larger swings than the tested portfolio.", "",
           "## Data", "| symbol | status | bars | missing | last | sha256(data, first 16) |", "|---|---|---|---|---|---|"]
     for x in notes:
@@ -192,15 +231,20 @@ def render_table(rows, n, asof_ms, equity, notes, code_sha):
     return "\n".join(L) + "\n"
 
 
-def render_paper(res, e0_ms, code_sha, notes):
+def iso(ms):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ms / 1000))
+
+
+def render_paper(res, e0_ms, code_sha, notes, end_ms=None):
     s, a, h = T._equity_stats(res["R"]), T._equity_stats(res["Rb"]), T._equity_stats(res["Rh"])
     f = lambda x: "n/a" if not np.isfinite(x) else f"{x:+.3f}"
-    e0 = time.strftime("%Y-%m-%d", time.gmtime(e0_ms / 1000))
-    L = [f"# Trend Setup v1: paper track since E0 = {e0} 00:00 UTC ({VERSION})", "",
+    cov = res["counted_days"] / res["calendar_days"] if res["calendar_days"] else float("nan")
+    win = f"E0 = {iso(e0_ms)}" + (f", end (exclusive) = {iso(end_ms)}" if end_ms is not None else ", no end date given")
+    L = [f"# Trend Setup v1: paper track ({win}) ({VERSION})", "",
          "**UNPROVEN. Descriptive record under fixed cost assumptions (0.08% per side); it contains no measured KCEX fills. No performance statement is made before 90 counted days, and none counts as proof at any length.**", "",
          f"v1 code sha256: `{code_sha}`  (v0 primitives pinned: `{V0_SHA256}`)", "",
-         f"- counted days: {s['days']} (fewer than 90: Sharpe not interpreted)",
-         f"- rule (policy A): cumulative return {f(s['cum'])}, max drawdown {f(s['maxdd'])}, Sharpe {f(s['sharpe'])}",
+         f"- counted days: {s['days']} of {res['calendar_days']} calendar days in the window (coverage {'n/a' if not np.isfinite(cov) else f'{cov * 100:.1f}%'}; fewer than 90 counted days: Sharpe not interpreted)",
+         f"- rule (policy A): cumulative return {f(s['cum'])}, max drawdown {f(s['maxdd'])} (positive fraction of the peak), Sharpe {f(s['sharpe'])}",
          f"- comparator 1, always-long volatility-scaled (same coins, same scaling every day, same costs): cumulative {f(a['cum'])}, max drawdown {f(a['maxdd'])}, Sharpe {f(a['sharpe'])}",
          f"- comparator 2, raw equal-weight buy-and-hold (no rebalancing, no scaling, entry cost once): cumulative {f(h['cum'])}, max drawdown {f(h['maxdd'])}, Sharpe {f(h['sharpe'])}", "",
          "Do not call comparator 1 'buy-and-hold'. Recompute at any time from public data with this file; compare the data hashes below.", "",
@@ -214,8 +258,12 @@ def code_sha256():
     return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 
-def parse_e0(s):
-    d = dt.datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
+def parse_ts(s):
+    """Exact UTC timestamp 'YYYY-MM-DDTHH:MM:SSZ' -> ms. A date without a time is refused: E0 is the instant of the merge, not a day."""
+    try:
+        d = dt.datetime.strptime(s.strip(), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        raise SystemExit(f"timestamp must be exact UTC 'YYYY-MM-DDTHH:MM:SSZ', got {s!r}")
     return int(d.timestamp() * 1000)
 
 
@@ -236,13 +284,14 @@ def main(argv):
         (outdir / "table_v1.md").write_text(txt, encoding="utf-8")
     elif cmd == "paper":
         if "--e0" not in opts:
-            raise SystemExit("paper needs --e0 YYYY-MM-DD (the publication date of the preregistration; it is an input, not part of the code hash)")
-        e0 = parse_e0(opts["--e0"])
+            raise SystemExit("paper needs --e0 YYYY-MM-DDTHH:MM:SSZ (the exact UTC instant the preregistration was merged; it is an input, not part of the code hash)")
+        e0 = parse_ts(opts["--e0"])
+        end = parse_ts(opts["--end"]) if "--end" in opts else None
         datas, notes = T.load_universe(asof_ms)
-        txt = render_paper(paper_track(datas, e0), e0, sha, notes)
+        txt = render_paper(paper_track(datas, e0, end_ms=end), e0, sha, notes, end_ms=end)
         (outdir / "paper_v1.md").write_text(txt, encoding="utf-8")
     else:
-        raise SystemExit("usage: trendsetup_v1.py table|paper [--equity N] [--out DIR] [--asof-ms MS] [--e0 YYYY-MM-DD]")
+        raise SystemExit("usage: trendsetup_v1.py table|paper [--equity N] [--out DIR] [--asof-ms MS] [--e0 TS] [--end TS]")
     print(txt)
     return 0
 

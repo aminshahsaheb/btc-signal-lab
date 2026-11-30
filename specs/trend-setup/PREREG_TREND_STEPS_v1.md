@@ -1,6 +1,6 @@
 # Preregistration draft: Trend Setup v1, roadmap Steps 2 and 3 (DRAFT, NOT REGISTERED)
 
-Date: 2026-11-30. Status: **DRAFT.** It becomes a preregistration only when (a) the independent reviewer (GPT) has approved a version, (b) the owner has settled the open items in section 8, and (c) that version is merged to `main` together with `specs/trend-setup/E0.txt`. **E0 = the UTC date of that merge.** Nothing observed before E0 enters any confirmatory comparison. The v0 paper record (T0 = 2026-11-22) stays descriptive. Written after the 2026-11-29 independent review, which asked for exactly this separation.
+Date: 2026-11-30 (second draft, after the second independent review). Status: **DRAFT.** It becomes a preregistration only when (a) the independent reviewer (GPT) has approved a version, (b) the owner has settled the open items in section 9, and (c) that version is merged to `main`. **E0 = the exact UTC instant of that merge** (the merge time GitHub shows, to the second), written to `specs/trend-setup/E0.txt` in the commit that follows the merge (section 2). Nothing decided before E0 enters any confirmatory comparison. The v0 paper record (T0 = 2026-11-22) stays descriptive. Written after the independent reviews of 2026-11-29 and 2026-11-30, which asked for exactly this separation.
 
 Rule under test: the frozen v1 code (`trendsetup_v1.py`, hashes in `SETUP_TREND_v1.md` section 6). Nothing in the rule, the universe, the costs or the missing-data policy may change during a window; a change is a new version, a new hypothesis and a new E0.
 
@@ -12,27 +12,39 @@ A three-year paper result is never described as a result "after real execution c
 
 ## 2. Common definitions (both steps)
 
-Daily UTC returns of `trendsetup_v1.paper_track` from E0; same 26 coins, same initial capital; missing-data policy of v1; coins that delist are treated as stale (flat) from the first missing day and stay out of the denominator; average exposure and cumulative return are reported next to every drawdown. A day with fewer than 3 active coins is not counted; the window needs >= 95% of calendar days counted or the result is INCONCLUSIVE.
+- **E0 and the windows.** `E0.txt` has four lines: `E0=`, `STEP2_END_12M=`, `STEP2_END_24M=`, `STEP3_END=`, each an exact UTC timestamp `YYYY-MM-DDTHH:MM:SSZ`. `E0` is the merge instant. Each end is 00:00:00Z on the date obtained by adding 12, 24 or 36 calendar months to the date of E0 (29 February becomes 1 March) and is **exclusive**. So a window is a little shorter than its nominal length by the part of the E0 day after E0. No end may be edited after E0.txt is committed.
+- **Which days count.** Day j is the return from the open of day j to the open of day j+1. Its weight is decided at the close of bar j-1, which is the instant `t[j]` (00:00 UTC of day j). Day j belongs to a window only if `E0 < t[j] < END`: the decision is strictly after E0 and the open time is strictly before the end. A decision taken before E0 never creates a counted return: the paper account starts flat at the first eligible decision and every coin's target is set afresh there (`SETUP_TREND_v1.md` section 2, item 4).
+- **Returns:** the daily UTC returns of `trendsetup_v1.paper_track` over the same 26 coins and the same initial capital; policy A; the missing-data policy and fixed member denominator of v1. A coin that is stale or delisted is cash from its first stale day (exit cost once) and its slice stays in the denominator; nothing is redistributed. A day with fewer than 3 active coins is not counted.
+- **Coverage.** Calendar days of a window = days j with `E0 < t[j] < END` and an open at j+1. Counted days = those that pass the 3-active-coin rule. If counted days are less than **95%** of calendar days the window result is **INCONCLUSIVE**; missing days are never filled with returns chosen after the event.
+- **Maximum drawdown (MDD)** is a **positive fraction**: `max over counted days of (peak - equity) / peak`, with equity the cumulative product of `1 + R` over the counted days from 1.0 and the peak running from 1.0. It is the same formula the code uses (`_equity_stats`). Uncounted days are dropped from the equity curve; the coverage rule bounds this. All MDD ratios are `MDD_rule / MDD_benchmark`, both positive.
+- Average exposure and cumulative return are reported next to every drawdown.
+- **Delisting, per portfolio (fixed now).** *Rule and comparator 1:* the coin is cash from its first stale day, the exit cost is paid once, no loss before that day is modelled. *Comparator 2 (raw buy-and-hold):* a coin whose open is missing is marked at its last observed open and stays at that value with no further return and no exit cost; a fall towards zero after the data end is not modelled. This favours the benchmark: it lowers the benchmark's drawdown and can only make the Step 2 ratio harder for the rule.
 
-## 3. Step 2: risk claim (12 months from E0, one extension to 24 months)
+## 3. Step 2: risk claim (12 months from E0, one fixed extension to 24 months)
 
 - **Question:** does the rule reduce drawdown relative to owning the same assets?
 - **Benchmark (fixed now):** comparator 2, raw equal-weight buy-and-hold (no rebalancing, no scaling, entry cost once).
-- **D_min (minimum holding drawdown for the test to mean anything): __OPEN: proposed 30%__, set by the owner before E0 and never after.
-- **Result at 12 months:** if the benchmark's maximum drawdown in the window is >= D_min, compute `MDD_rule / MDD_hold` and record the result: **PASS if < 0.6, otherwise NOT PROVEN.** If the benchmark's maximum drawdown is < D_min the result is **INCONCLUSIVE** and the window continues to the single fixed review at 24 months from E0, judged by the same rule. If it is still < D_min at 24 months the result stays INCONCLUSIVE; no further extension is allowed because the market has not produced the wanted condition.
+- **D_min** (minimum drawdown of the benchmark for the test to mean anything): **__OPEN: owner must write one number here before the merge; proposal 30%__**. It is never changed after E0.
+- **Result at the 12-month end** (`STEP2_END_12M`): if coverage holds and `MDD_hold >= D_min`, compute `MDD_rule / MDD_hold`: **PASS if < 0.6, otherwise NOT PROVEN.** If coverage holds and `MDD_hold < D_min` the result is **INCONCLUSIVE** and the window continues, once, to `STEP2_END_24M`, judged by the same rule on the longer window. If it is still < D_min there, the result stays INCONCLUSIVE and there is no further extension: the market has not produced the wanted condition.
 - A pass is labelled **"risk-control result"**, never "successful strategy": a strategy that sits in cash passes a drawdown test.
 
-## 4. Step 3: return claim (at least 3 years from E0)
+## 4. Step 3: return claim (exactly three calendar years)
 
-- **Primary question:** does the rule earn positive net return in excess of its own comparator? `D_t = R_rule,t - R_alwayslong-volscaled,t` (comparator 1, v1 `Rb`).
-- **Both conditions are required (no "or"):** (i) the one-sided 95% lower confidence bound of mean(`D_t`) is > 0; (ii) the one-sided 95% lower bound of mean(`R_rule,t`) is > 0.
-- **Method (fixed now):** circular block bootstrap, 30-day blocks, 10,000 resamples, seed 20261201, on the daily series over the exact window E0 to E0 + 3 years (the end date is written into `E0.txt` at registration). Also report: number of counted days, number of independent trading episodes, average exposure.
-- **Verdict:** PASS only if (i) and (ii) hold. Otherwise NOT PROVEN. If the one-sided 95% upper bound of mean(`D_t`) is < 0, the verdict is FAIL (the filter hurt). **Expect NOT PROVEN or INCONCLUSIVE most of the time:** with a true Sharpe of 0.5 to 1.0 a 3-year window is usually too short to separate it from zero (about 11 to 15 years at Sharpe 0.5, about 3 to 4 years at 1.0).
+- **Window:** `E0 < t[j] < STEP3_END`. It is **not extended** because the result is weak or because it is inconclusive; a window that fails coverage is INCONCLUSIVE and is closed.
+- **Primary question:** does the rule earn positive net return in excess of its own comparator? `D_t = R_rule,t - R_alwayslong-volscaled,t` (comparator 1, v1 `Rb`), on days counted in both series (they are counted on the same days).
+- **Both conditions are required (no "or"):** (i) the one-sided 95% lower bound of `mean(D_t)` is > 0; (ii) the one-sided 95% lower bound of `mean(R_rule,t)` is > 0.
+- **Bootstrap (fixed now, exact):**
+  1. Index the window by calendar day `k = 0 .. L-1` (L = calendar days of the window). `D[k]` and `R[k]` hold the values of counted days; uncounted days hold "missing". Uncounted days keep their position: they are never removed so that the remaining days become neighbours.
+  2. Circular block bootstrap with block length 30 calendar days. Let `m = ceil(L / 30)`. With `numpy.random.default_rng(20261201)` draw `starts = rng.integers(0, L, size=(10000, m))` (numpy version pinned in the CI workflow). Resample `r` is the positions `(starts[r, b] + i) mod L` for `i = 0..29`, blocks concatenated and truncated to L positions.
+  3. The **same positions** are used for `D` and for `R` in each resample (paired). The resampled statistic is the mean over the counted days among the resampled positions; missing positions are skipped (not zero).
+  4. One-sided 95% **lower bound = the 5th percentile** and **upper bound = the 95th percentile** of the 10,000 resampled means (`numpy.percentile`, linear interpolation).
+- **Report next to the verdict:** number of counted and calendar days, number of independent trading episodes, average exposure, cumulative return and MDD of the rule and of both comparators.
+- **Verdict, in this order:** coverage below 95% gives **INCONCLUSIVE**; else if the upper bound of `mean(D_t)` is < 0 the verdict is **FAIL** (the filter hurt); else **PASS** only if (i) and (ii) both hold; otherwise **NOT PROVEN**. **Expect NOT PROVEN or INCONCLUSIVE most of the time:** with a true Sharpe of 0.5 to 1.0 a 3-year window is usually too short to separate it from zero (about 11 to 15 years at Sharpe 0.5, about 3 to 4 years at 1.0).
 - Capital is increased only after a PASS here, and only with the owner's money he can lose entirely.
 
 ## 5. No optional stopping, no rescue
 
-There is no peeking: the only reviews are the dates above. No change of benchmark, window, D_min, block length, seed or coverage rule after E0. A window that is NOT PROVEN or FAIL is closed; it is not re-run with a different threshold on the same data.
+There is no peeking: the only reviews are the dates above. No change of benchmark, window, D_min, block length, seed, percentile or coverage rule after E0. A window that is NOT PROVEN or FAIL is closed; it is not re-run with a different threshold on the same data.
 
 ## 6. Hypothesis budget (proposed rule for the whole programme)
 
@@ -40,10 +52,15 @@ At most **2 active hypotheses**. Each needs: a unique ID, a frozen spec and code
 
 ## 7. What this preregistration does not claim
 
-It claims nothing about future returns. The code and tests are by one author and are not independently reviewed (the reviewer has so far read v0 only). KCEX execution, spread, slippage, funding, taxes, law and exchange risk are not modelled in the paper record.
+It claims nothing about future returns. The code and tests are by one author and are not independently reviewed (the reviewer has read v0 and the first v1 draft only). KCEX execution, spread, slippage, funding, taxes, law and exchange risk are not modelled in the paper record.
 
-## 8. Open items before registration
+## 8. Live use is separate
 
-1. **D_min** (section 3): owner to choose; proposal 30%.
-2. Independent reviewer's approval of this text and of `SETUP_TREND_v1.md`.
-3. Whether the E0 merge also carries the v1 paper-track workflow run (yes: `run-trend-setup-v1.yml` reads `specs/trend-setup/E0.txt`).
+Policy A does not keep the 0.50 volatility target between signal changes (`SETUP_TREND_v1.md` section 7). The owner must accept that risk in writing before any real-money use of v1 sizing. A paper result here never substitutes for that decision.
+
+## 9. Open items before registration
+
+1. **D_min** (section 3): owner writes one number (proposal 30%).
+2. Independent reviewer's approval of this text and of `SETUP_TREND_v1.md` (second draft).
+3. **Evaluation script** for the Step 2 ratio and the Step 3 bootstrap (sections 3 and 4) with synthetic tests: not written yet. It must be added with its own SHA-256 and approved before E0, so that the analysis cannot be chosen after the data.
+4. The E0 merge also carries the v1 paper-track workflow run (`run-trend-setup-v1.yml` reads `E0.txt`); `E0.txt` is committed right after the merge with the merge time of that very commit, and the reviewer checks it against GitHub.
