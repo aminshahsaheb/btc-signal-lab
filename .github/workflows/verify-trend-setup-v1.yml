@@ -5,6 +5,9 @@ on:
       - 'research/trend-setup/trendsetup_v1.py'
       - 'research/trend-setup/test_trendsetup_v1.py'
       - 'research/trend-setup/CODE_SHA256_V1.txt'
+      - 'research/trend-setup/strategy_tester_v2.py'
+      - 'research/trend-setup/test_strategy_tester_v2.py'
+      - 'research/trend-setup/CODE_SHA256_STRATEGY_V2.txt'
       - 'specs/trend-setup/SETUP_TREND_v1.md'
       - '.github/workflows/verify-trend-setup-v1.yml'
   push:
@@ -14,6 +17,9 @@ on:
       - 'research/trend-setup/trendsetup_v1.py'
       - 'research/trend-setup/test_trendsetup_v1.py'
       - 'research/trend-setup/CODE_SHA256_V1.txt'
+      - 'research/trend-setup/strategy_tester_v2.py'
+      - 'research/trend-setup/test_strategy_tester_v2.py'
+      - 'research/trend-setup/CODE_SHA256_STRATEGY_V2.txt'
       - 'specs/trend-setup/SETUP_TREND_v1.md'
       - '.github/workflows/verify-trend-setup-v1.yml'
 permissions:
@@ -35,6 +41,9 @@ jobs:
       - name: Frozen code hashes (v0 pin and v1) match CODE_SHA256_V1.txt
         working-directory: research/trend-setup
         run: sha256sum -c CODE_SHA256_V1.txt
+      - name: Strategy tester v2 hashes (v2 and the unchanged v1 tester) match
+        working-directory: research/trend-setup
+        run: sha256sum -c CODE_SHA256_STRATEGY_V2.txt && sha256sum -c CODE_SHA256_STRATEGY.txt
       - name: v1 specification states the same hashes
         run: |
           for h in $(cut -d' ' -f1 research/trend-setup/CODE_SHA256_V1.txt); do
@@ -44,3 +53,5 @@ jobs:
         run: python -I -B research/trend-setup/test_trendsetup.py
       - name: v1 synthetic tests (no network; same author as the code, not independent evidence)
         run: python -I -B research/trend-setup/test_trendsetup_v1.py
+      - name: Strategy tester v2 synthetic tests (gap-aware; no network; same author, not independent evidence)
+        run: python -I -B research/trend-setup/test_strategy_tester_v2.py
