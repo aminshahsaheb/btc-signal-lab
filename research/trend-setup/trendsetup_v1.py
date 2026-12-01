@@ -12,6 +12,8 @@ rule or the manual routine disagree. v0 is NOT edited: its code, hashes, T0 and 
      is cash and earns zero, it does not shrink the denominator.
   5. (second review, 2026-11-30) E0 is an exact UTC timestamp. A day counts only if the decision that created its weight (the close of the previous bar) is strictly after E0;
      the paper account starts flat and every coin's target is set afresh at the first eligible decision (the held weight of an earlier, pre-E0 decision is never carried in).
+  6. (third draft, 2026-12-01) Exchange close time: a daily bar whose close time is not open + one day - 1 ms (an early-closed bar, e.g. Binance maintenance) is dropped and
+     counted instead of being used as a day's close; it becomes a missing day under item 4. The paper track also returns the daily exposure and the number of entries (for the report).
 The Donchian states, vol30, the 0.50 cap, the 260-bar warm-up, the universe and the 0.08% per side cost are imported unchanged from trendsetup.py, whose SHA-256 is
 pinned below (a mismatch stops the program).
 
@@ -50,6 +52,62 @@ def check_v0_pin(path=None):
     if got != V0_SHA256:
         raise PinError(f"trendsetup.py hash {got} != pinned {V0_SHA256}; v1 refuses to run on a modified v0")
     return got
+
+
+# ----------------------------------------------------------------------------- loader with the exchange close-time check
+def split_early_close(symbol, rows):
+    """Split raw kline rows into (kept, dropped_open_times). A daily bar is kept only if its exchange close time (row[6]) equals open + one day - 1 ms; any other close time
+    (the bar was cut short, e.g. by maintenance) means its high, low and close do not cover the whole day, so it is dropped and counted (it becomes a missing day)."""
+    keep, dropped = [], []
+    for r in rows:
+        try:
+            o, c = int(r[0]), int(r[6])
+        except (TypeError, ValueError, IndexError) as e:
+            raise T.DataError(f"{symbol}: malformed row ({e})")
+        if c == o + DAY_MS - 1:
+            keep.append(r)
+        else:
+            dropped.append(o)
+    return keep, dropped
+
+
+def fetch_klines_v1(symbol, http_get=T.default_http_get, start_ms=T.START_MS, end_ms=T.T0_MS, hosts=T.HOSTS, retries=3, sleep=time.sleep):
+    """v0's paging and validation, with the close-time check applied to the raw rows first. The result carries 'early_close_dropped' (list of open times)."""
+    rows, cur = [], start_ms
+    while cur < end_ms:
+        page = T._page(symbol, cur, end_ms, http_get, hosts, retries, sleep)
+        if not page:
+            break
+        rows += [r for r in page if start_ms <= int(r[0]) < end_ms]
+        last_open = int(page[-1][0])
+        if len(page) < 1000 or last_open < cur:
+            break
+        cur = last_open + DAY_MS
+        sleep(0.15)
+    keep, dropped = split_early_close(symbol, rows)
+    d = T.validate_rows(symbol, keep)
+    d["early_close_dropped"] = dropped
+    return d
+
+
+def load_universe_v1(end_ms, http_get=T.default_http_get, sleep=time.sleep, symbols=T.UNIVERSE):
+    """Same contract as v0's load_universe (a failing coin is excluded and listed; fewer than MIN_COINS is an infrastructure failure) but through fetch_klines_v1."""
+    got, notes = {}, []
+    for s in symbols:
+        try:
+            d = fetch_klines_v1(s, http_get=http_get, sleep=sleep, end_ms=end_ms)
+        except T.DataError as e:
+            notes.append(dict(symbol=s, status="EXCLUDED", reason=str(e)))
+            continue
+        if d["missing_days"] > T.MAX_MISSING_DAYS:
+            notes.append(dict(symbol=s, status="EXCLUDED", reason=f"missing_days={d['missing_days']}"))
+            continue
+        got[s] = d
+        notes.append(dict(symbol=s, status="OK", bars=len(d["c"]), missing_days=d["missing_days"], early_close_dropped=len(d["early_close_dropped"]),
+                          last=time.strftime("%Y-%m-%d", time.gmtime(int(d["t"][-1]) / 1000)), sha256=T.data_hash(d)[:16]))
+    if len(got) < T.MIN_COINS:
+        raise T.DataError(f"only {len(got)} coins usable (< {T.MIN_COINS}); infrastructure failure, not a result")
+    return got, notes
 
 
 # ----------------------------------------------------------------------------- execution policy A
@@ -151,6 +209,8 @@ def paper_track(datas, e0_ms, end_ms=None, c_side=T.C_SIDE, start_flat=True):
         return np.where(act_all[j - 1], M[j - 1], 0.0)
 
     R, Rb, Rh = (np.full(Tn, np.nan) for _ in range(3))
+    E, Eb = np.full(Tn, np.nan), np.full(Tn, np.nan)  # invested fraction of equity per counted day (sum of the held slice weights / members)
+    entries = 0  # rule only: a coin going from flat to a positive weight on a counted day (the first counted day starts flat, so the initial positions count)
     first = None
     calendar = 0
     for j in range(2, Tn - 1):
@@ -165,10 +225,13 @@ def paper_track(datas, e0_ms, end_ms=None, c_side=T.C_SIDE, start_flat=True):
             first = j
         nm = int((member[j - 1] == 1.0).sum())
         ro = np.nan_to_num(O[j + 1] / O[j] - 1.0)  # missing open on either side: zero return for the interval
-        for M, out in ((Wf, R), (Bf, Rb)):
+        for M, out, ex in ((Wf, R, E), (Bf, Rb, Eb)):
             w1 = eff(M, j)
             w2 = np.zeros_like(w1) if (start_flat and j == first) else eff(M, j - 1)
             out[j] = float((w1 * ro - c_side * np.abs(w1 - w2)).sum() / nm)
+            ex[j] = float(w1.sum() / nm)
+            if M is Wf:
+                entries += int(((w1 > EPS) & (w2 <= EPS)).sum())
     if first is not None:
         hold_set = act_all[first - 1]
         k = int(hold_set.sum())
@@ -184,7 +247,7 @@ def paper_track(datas, e0_ms, end_ms=None, c_side=T.C_SIDE, start_flat=True):
             if j == first and start_flat:
                 r = (1.0 + r) * (1.0 - c_side) - 1.0
             Rh[j] = r
-    return dict(t=t, R=R, Rb=Rb, Rh=Rh, first=first, calendar_days=calendar, counted_days=int(np.isfinite(R).sum()))
+    return dict(t=t, R=R, Rb=Rb, Rh=Rh, E=E, Eb=Eb, entries=entries, first=first, calendar_days=calendar, counted_days=int(np.isfinite(R).sum()))
 
 
 # ----------------------------------------------------------------------------- today's table
@@ -225,9 +288,9 @@ def render_table(rows, n, asof_ms, equity, notes, code_sha):
                  f"{r['w_eq'] * 100:.1f}% | {r['w_eq'] * equity:,.0f} | {act} |")
     L += ["", "TRADE = the signal changed, the coin just became ready, or it came back after a missing day (it starts flat): set the position to the target weight shown. HOLD = keep the position you set at the last change; do NOT resize it for today's volatility (policy A).",
           "If you trade only M of these coins, give each coin a slice of equity/M and size it by the 'target weight in own slice' column; fewer coins means less diversification and larger swings than the tested portfolio.", "",
-          "## Data", "| symbol | status | bars | missing | last | sha256(data, first 16) |", "|---|---|---|---|---|---|"]
+          "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(data, first 16) |", "|---|---|---|---|---|---|---|"]
     for x in notes:
-        L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('last', x.get('reason', ''))} | {x.get('sha256', '')} |")
+        L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('early_close_dropped', '')} | {x.get('last', x.get('reason', ''))} | {x.get('sha256', '')} |")
     return "\n".join(L) + "\n"
 
 
@@ -248,9 +311,9 @@ def render_paper(res, e0_ms, code_sha, notes, end_ms=None):
          f"- comparator 1, always-long volatility-scaled (same coins, same scaling every day, same costs): cumulative {f(a['cum'])}, max drawdown {f(a['maxdd'])}, Sharpe {f(a['sharpe'])}",
          f"- comparator 2, raw equal-weight buy-and-hold (no rebalancing, no scaling, entry cost once): cumulative {f(h['cum'])}, max drawdown {f(h['maxdd'])}, Sharpe {f(h['sharpe'])}", "",
          "Do not call comparator 1 'buy-and-hold'. Recompute at any time from public data with this file; compare the data hashes below.", "",
-         "## Data", "| symbol | status | bars | missing | last | sha256(data, first 16) |", "|---|---|---|---|---|---|"]
+         "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(data, first 16) |", "|---|---|---|---|---|---|---|"]
     for x in notes:
-        L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('last', x.get('reason', ''))} | {x.get('sha256', '')} |")
+        L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('early_close_dropped', '')} | {x.get('last', x.get('reason', ''))} | {x.get('sha256', '')} |")
     return "\n".join(L) + "\n"
 
 
@@ -277,7 +340,7 @@ def main(argv):
     equity = float(opts.get("--equity", 10000))
     sha = code_sha256()
     if cmd == "table":
-        datas, notes = T.load_universe(asof_ms)
+        datas, notes = load_universe_v1(asof_ms)
         rows, n = table_rows(datas, asof_ms)
         txt = render_table(rows, n, asof_ms, equity, notes, sha)
         (outdir / "table_v1.json").write_text(json.dumps(dict(asof_ms=asof_ms, rows=rows, n_active=n, code_sha256=sha), indent=1), encoding="utf-8")
@@ -287,7 +350,7 @@ def main(argv):
             raise SystemExit("paper needs --e0 YYYY-MM-DDTHH:MM:SSZ (the exact UTC instant the preregistration was merged; it is an input, not part of the code hash)")
         e0 = parse_ts(opts["--e0"])
         end = parse_ts(opts["--end"]) if "--end" in opts else None
-        datas, notes = T.load_universe(asof_ms)
+        datas, notes = load_universe_v1(asof_ms)
         txt = render_paper(paper_track(datas, e0, end_ms=end), e0, sha, notes, end_ms=end)
         (outdir / "paper_v1.md").write_text(txt, encoding="utf-8")
     else:

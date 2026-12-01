@@ -9,6 +9,11 @@ on:
       - 'research/trend-setup/test_strategy_tester_v2.py'
       - 'research/trend-setup/CODE_SHA256_STRATEGY_V2.txt'
       - 'specs/trend-setup/SETUP_TREND_v1.md'
+      - 'research/trend-setup/evaluate_trend_steps.py'
+      - 'research/trend-setup/test_evaluate_trend_steps.py'
+      - 'research/trend-setup/CODE_SHA256_EVAL.txt'
+      - 'research/trend-setup/REHEARSAL_E0.txt'
+      - 'specs/trend-setup/PREREG_TREND_STEPS_v1.md'
       - '.github/workflows/verify-trend-setup-v1.yml'
   push:
     branches:
@@ -21,6 +26,11 @@ on:
       - 'research/trend-setup/test_strategy_tester_v2.py'
       - 'research/trend-setup/CODE_SHA256_STRATEGY_V2.txt'
       - 'specs/trend-setup/SETUP_TREND_v1.md'
+      - 'research/trend-setup/evaluate_trend_steps.py'
+      - 'research/trend-setup/test_evaluate_trend_steps.py'
+      - 'research/trend-setup/CODE_SHA256_EVAL.txt'
+      - 'research/trend-setup/REHEARSAL_E0.txt'
+      - 'specs/trend-setup/PREREG_TREND_STEPS_v1.md'
       - '.github/workflows/verify-trend-setup-v1.yml'
 permissions:
   contents: read
@@ -49,9 +59,19 @@ jobs:
           for h in $(cut -d' ' -f1 research/trend-setup/CODE_SHA256_V1.txt); do
             grep -q "$h" specs/trend-setup/SETUP_TREND_v1.md
           done
+      - name: Evaluator hash matches CODE_SHA256_EVAL.txt and the preregistration states it
+        run: |
+          (cd research/trend-setup && sha256sum -c CODE_SHA256_EVAL.txt)
+          for h in $(cut -d' ' -f1 research/trend-setup/CODE_SHA256_EVAL.txt); do
+            grep -q "$h" specs/trend-setup/PREREG_TREND_STEPS_v1.md
+          done
+      - name: Rehearsal E0 file is well-formed (ends follow the preregistered month rule)
+        run: python -I -B -c "import sys; sys.path.insert(0, 'research/trend-setup'); import evaluate_trend_steps as E; E.parse_e0_file(open('research/trend-setup/REHEARSAL_E0.txt').read())"
       - name: v0 tests still pass (v0 is untouched)
         run: python -I -B research/trend-setup/test_trendsetup.py
       - name: v1 synthetic tests (no network; same author as the code, not independent evidence)
         run: python -I -B research/trend-setup/test_trendsetup_v1.py
       - name: Strategy tester v2 synthetic tests (gap-aware; no network; same author, not independent evidence)
         run: python -I -B research/trend-setup/test_strategy_tester_v2.py
+      - name: Evaluator synthetic tests (Step 2 ratio, exact Step 3 bootstrap; no network; same author, not independent evidence)
+        run: python -I -B research/trend-setup/test_evaluate_trend_steps.py

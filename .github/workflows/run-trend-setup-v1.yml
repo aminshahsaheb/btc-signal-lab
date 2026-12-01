@@ -43,13 +43,19 @@ jobs:
           else
             echo "E0 not published yet: no v1 paper track." | tee trendsetup_v1_out/paper_v1.md
           fi
+      - name: Evaluator rehearsal on a PAST window (plumbing check on real data; not a result, not confirmatory)
+        run: |
+          python -I -B research/trend-setup/evaluate_trend_steps.py step3 --e0-file research/trend-setup/REHEARSAL_E0.txt --out eval_rehearsal_out --label "REHEARSAL on a past window (E0 2023-06-01): plumbing check of the evaluator, not a result, not evidence, not used for any decision."
+          python -I -B research/trend-setup/evaluate_trend_steps.py step2 --e0-file research/trend-setup/REHEARSAL_E0.txt --window 12 --d-min 0.30 --out eval_rehearsal_out --label "REHEARSAL on a past window (E0 2023-06-01): plumbing check of the evaluator, not a result, not evidence, not used for any decision."
       - name: Step summary
         if: always()
         run: |
-          for f in trendsetup_v1_out/table_v1.md trendsetup_v1_out/paper_v1.md; do if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi; done
+          for f in trendsetup_v1_out/table_v1.md trendsetup_v1_out/paper_v1.md eval_rehearsal_out/eval_step3.md eval_rehearsal_out/eval_step2.md; do if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: trendsetup-v1-snapshot
-          path: trendsetup_v1_out/
+          path: |
+            trendsetup_v1_out/
+            eval_rehearsal_out/
           retention-days: 30

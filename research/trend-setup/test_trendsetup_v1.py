@@ -362,5 +362,140 @@ class TableRows(unittest.TestCase):
         self.assertEqual([r["w_eq"] for r in rows if not r["ready"]], [0.0])
 
 
+def kline(t_open, o, h, l, c, close_ms=None):
+    ct = t_open + DAY - 1 if close_ms is None else close_ms
+    return [int(t_open), str(o), str(h), str(l), str(c), "1", int(ct), "1", 1, "1", "1", "0"]
+
+
+def rows_of(d, early=None):
+    """Raw kline rows of a series; early = {bar index: close time in ms} overrides the exchange close time of those bars."""
+    early = early or {}
+    return [kline(d["t"][i], d["o"][i], d["h"][i], d["l"][i], d["c"][i], close_ms=early.get(i)) for i in range(len(d["t"]))]
+
+
+def fake_http(rows_by_symbol):
+    import json as _json
+    import re
+
+    def get(url):
+        sym = re.search(r"symbol=(\w+)", url).group(1)
+        a, b = int(re.search(r"startTime=(\d+)", url).group(1)), int(re.search(r"endTime=(\d+)", url).group(1))
+        return _json.dumps([r for r in rows_by_symbol[sym] if a <= r[0] <= b][:1000])
+
+    return get
+
+
+class CloseTime(unittest.TestCase):
+    """Open item 4: a daily bar that the exchange closed early must never be used as a day's close; it is dropped, counted, and becomes a missing day."""
+
+    N = 40
+
+    def test_split_keeps_standard_bars_and_drops_any_other_close_time(self):
+        d = series(self.N, calm_uptrend(self.N, 3))
+        t = int(d["t"][5])
+        rows = rows_of(d, early={5: t + 1_694_788, 9: int(d["t"][9]), 12: int(d["t"][12]) + DAY})  # 28 min after open; close == open (zero length); one ms past the day end region
+        keep, dropped = V.split_early_close("X", rows)
+        self.assertEqual(dropped, [int(d["t"][5]), int(d["t"][9]), int(d["t"][12])])
+        self.assertEqual(len(keep), self.N - 3)
+        self.assertTrue(all(int(r[6]) == int(r[0]) + DAY - 1 for r in keep))
+
+    def test_exact_nominal_close_is_kept_and_one_ms_off_is_dropped(self):
+        d = series(self.N, calm_uptrend(self.N, 3))
+        rows = rows_of(d, early={3: int(d["t"][3]) + DAY - 2, 4: int(d["t"][4]) + DAY})
+        keep, dropped = V.split_early_close("X", rows)
+        self.assertEqual(dropped, [int(d["t"][3]), int(d["t"][4])])
+
+    def test_malformed_close_time_is_a_data_error(self):
+        d = series(self.N, calm_uptrend(self.N, 3))
+        rows = rows_of(d)
+        rows[2][6] = "not-a-number"
+        with self.assertRaises(T.DataError):
+            V.split_early_close("X", rows)
+        rows = rows_of(d)
+        rows[2] = rows[2][:5]
+        with self.assertRaises(T.DataError):
+            V.split_early_close("X", rows)
+
+    def test_fetch_drops_the_early_bar_and_the_day_becomes_missing(self):
+        d = series(self.N, calm_uptrend(self.N, 3))
+        rows = rows_of(d, early={20: int(d["t"][20]) + 1_694_788})
+        got = V.fetch_klines_v1("X", http_get=fake_http({"X": rows}), start_ms=BASE, end_ms=BASE + self.N * DAY, sleep=lambda s: None)
+        self.assertEqual(got["early_close_dropped"], [int(d["t"][20])])
+        self.assertEqual(got["missing_days"], 1)
+        self.assertEqual(len(got["c"]), self.N - 1)
+        self.assertNotIn(int(d["t"][20]), [int(x) for x in got["t"]])
+        # the dropped bar's prices are not used anywhere
+        self.assertNotIn(float(d["c"][20]), [float(x) for x in got["c"]])
+
+    def test_v0_loader_would_have_kept_the_early_bar(self):
+        d = series(self.N, calm_uptrend(self.N, 3))
+        rows = rows_of(d, early={20: int(d["t"][20]) + 1_694_788})
+        got = T.fetch_klines("X", http_get=fake_http({"X": rows}), start_ms=BASE, end_ms=BASE + self.N * DAY, sleep=lambda s: None)
+        self.assertEqual(len(got["c"]), self.N)  # documents the v0 behaviour that v1 changes
+
+    def test_load_universe_v1_lists_the_drop_in_the_notes(self):
+        syms = tuple(f"S{i}USDT" for i in range(8))
+        by = {}
+        for i, s in enumerate(syms):
+            d = series(self.N, calm_uptrend(self.N, 30 + i))
+            by[s] = rows_of(d, early={20: int(d["t"][20]) + 1_000} if i == 0 else None)
+        datas, notes = V.load_universe_v1(BASE + self.N * DAY, http_get=fake_http(by), sleep=lambda s: None, symbols=syms)
+        self.assertEqual(len(datas), 8)
+        n0 = [x for x in notes if x["symbol"] == "S0USDT"][0]
+        self.assertEqual((n0["status"], n0["early_close_dropped"], n0["missing_days"]), ("OK", 1, 1))
+        self.assertTrue(all(x["early_close_dropped"] == 0 for x in notes if x["symbol"] != "S0USDT"))
+
+    def test_the_dropped_day_is_a_stale_day_in_the_paper_track(self):
+        n, k = 340, 310
+        syms = tuple(f"S{i}USDT" for i in range(8))
+        full = {s: series(n, calm_uptrend(n, 50 + i), symbol=s) for i, s in enumerate(syms)}
+        by = {s: rows_of(full[s], early={k: int(full[s]["t"][k]) + 5_000} if i == 0 else None) for i, s in enumerate(syms)}
+        loaded, _ = V.load_universe_v1(BASE + n * DAY, http_get=fake_http(by), sleep=lambda s: None, symbols=syms)
+        manual = dict(full)
+        manual[syms[0]] = series(n, calm_uptrend(n, 50), skip=[k], symbol=syms[0])
+        e0 = BASE + 300 * DAY
+        a, b = V.paper_track(loaded, e0_ms=e0), V.paper_track(manual, e0_ms=e0)
+        np.testing.assert_array_equal(np.nan_to_num(a["R"], nan=-9.0), np.nan_to_num(b["R"], nan=-9.0))
+
+
+class ExposureAndEntries(unittest.TestCase):
+    """The paper track also reports the invested fraction per counted day and the number of entries (for the preregistered report)."""
+
+    def test_exposure_is_the_held_slice_weight_sum_over_members(self):
+        N, g, length = 340, 310, 3
+        datas = {f"C{i}": series(N, calm_uptrend(N, 10 + i), skip=list(range(g, g + length)) if i == 0 else None, symbol=f"C{i}") for i in range(5)}
+        res = V.paper_track(datas, e0_ms=BASE + 300 * DAY)
+        for j in range(301, 330):
+            expect = 0.8 if g + 1 <= j <= g + length else 1.0  # coin 0 is cash while its decision bar is missing; its slice is not redistributed
+            self.assertAlmostEqual(res["E"][j], expect, places=9, msg=f"day {j}")
+            self.assertAlmostEqual(res["Eb"][j], expect, places=9, msg=f"day {j}")
+
+    def test_entries_count_the_initial_positions_and_a_return_after_a_gap(self):
+        N = 340
+        plain = {f"C{i}": series(N, calm_uptrend(N, 10 + i), symbol=f"C{i}") for i in range(5)}
+        self.assertEqual(V.paper_track(plain, e0_ms=BASE + 300 * DAY)["entries"], 5)
+        gap = {f"C{i}": series(N, calm_uptrend(N, 10 + i), skip=[310, 311, 312] if i == 0 else None, symbol=f"C{i}") for i in range(5)}
+        self.assertEqual(V.paper_track(gap, e0_ms=BASE + 300 * DAY)["entries"], 6)
+
+    def test_exposure_is_nan_on_uncounted_days(self):
+        N = 340
+        datas = {f"C{i}": series(N, calm_uptrend(N, 10 + i), symbol=f"C{i}") for i in range(5)}
+        res = V.paper_track(datas, e0_ms=BASE + 300 * DAY)
+        self.assertTrue(np.isnan(res["E"][299]) and np.isnan(res["E"][300]) and np.isfinite(res["E"][301]))
+        self.assertEqual(int(np.isfinite(res["E"]).sum()), res["counted_days"])
+
+
+class RenderNotes(unittest.TestCase):
+    def test_data_table_shows_the_early_close_column_and_tolerates_notes_without_it(self):
+        N = 340
+        datas = {f"C{i}": series(N, calm_uptrend(N, 10 + i), symbol=f"C{i}") for i in range(5)}
+        res = V.paper_track(datas, e0_ms=BASE + 300 * DAY)
+        notes = [dict(symbol="C0", status="OK", bars=340, missing_days=1, early_close_dropped=1, last="2024-01-01", sha256="ab"), dict(symbol="C1", status="OK", bars=340, missing_days=0, last="2024-01-01", sha256="cd")]
+        txt = V.render_paper(res, BASE + 300 * DAY, "x" * 64, notes)
+        self.assertIn("| early-close dropped |", txt)
+        self.assertIn("| C0 | OK | 340 | 1 | 1 | 2024-01-01 | ab |", txt)
+        self.assertIn("| C1 | OK | 340 | 0 |  | 2024-01-01 | cd |", txt)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

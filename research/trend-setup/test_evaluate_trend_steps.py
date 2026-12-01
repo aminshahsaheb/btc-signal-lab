@@ -1,0 +1,417 @@
+"""Synthetic tests for evaluate_trend_steps.py (no network). Same author as the code: NOT independent evidence. Run: python -I -B research/trend-setup/test_evaluate_trend_steps.py"""
+import math
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import evaluate_trend_steps as E  # noqa: E402
+import trendsetup as T  # noqa: E402
+import trendsetup_v1 as V  # noqa: E402
+
+DAY = T.DAY_MS
+BASE = 1_700_000_000_000 // DAY * DAY
+REPO = Path(__file__).resolve().parents[2]
+
+
+def make_res(R, Rb=None, Rh=None):
+    """A paper_track-shaped result for a window that exactly covers the series: grid positions 0, 1 (warm-up), then len(R) calendar days, then one closing position.
+    e0 = t[1] and end = t[-1] (exclusive) reproduce the calendar days."""
+    R = np.asarray(R, float)
+    L = len(R)
+    n = L + 3
+    t = BASE + DAY * np.arange(n, dtype=np.int64)
+    Rb = np.asarray(Rb, float) if Rb is not None else R * 0.0
+    Rh = np.asarray(Rh, float) if Rh is not None else R * 0.5
+    full = {}
+    for k, x in (("R", R), ("Rb", Rb), ("Rh", Rh), ("E", np.where(np.isfinite(R), 0.7, np.nan)), ("Eb", np.where(np.isfinite(R), 0.9, np.nan))):
+        a = np.full(n, np.nan)
+        a[2:2 + L] = x
+        full[k] = a
+    last = 2 + L  # position of the closing grid point
+    res = dict(t=t, entries=7, first=2, calendar_days=L, counted_days=int(np.isfinite(R).sum()), **full)
+    e0 = int(t[1])
+    end = int(t[last])
+    return res, e0, end
+
+
+def ref_bootstrap(D, R, n_boot, block, seed):
+    """Plain-Python transcription of the preregistration (section 4, step 2): independent of the vectorised implementation."""
+    L = len(D)
+    m = math.ceil(L / block)
+    starts = np.random.default_rng(seed).integers(0, L, size=(n_boot, m))
+    out_d, out_r = [], []
+    for r in range(n_boot):
+        pos = []
+        for b in range(m):
+            for i in range(block):
+                pos.append((int(starts[r, b]) + i) % L)
+        pos = pos[:L]
+        vd = [D[p] for p in pos if not math.isnan(D[p])]
+        vr = [R[p] for p in pos if not math.isnan(R[p])]
+        out_d.append(sum(vd) / len(vd))
+        out_r.append(sum(vr) / len(vr))
+    return np.array(out_d), np.array(out_r)
+
+
+class E0File(unittest.TestCase):
+    GOOD = "E0=2026-12-03T10:15:30Z\nSTEP2_END_12M=2027-12-03T00:00:00Z\nSTEP2_END_24M=2028-12-03T00:00:00Z\nSTEP3_END=2029-12-03T00:00:00Z\n"
+
+    def test_valid_file_is_parsed_to_milliseconds(self):
+        got = E.parse_e0_file(self.GOOD)
+        self.assertEqual(E._iso(got["E0"]), "2026-12-03T10:15:30Z")
+        self.assertEqual(E._iso(got["STEP3_END"]), "2029-12-03T00:00:00Z")
+
+    def test_leap_day_becomes_the_first_of_march(self):
+        ends = E.expected_ends(E._parse_ts("2028-02-29T12:00:00Z"))
+        self.assertEqual([E._iso(ends[k]) for k in ("STEP2_END_12M", "STEP2_END_24M", "STEP3_END")], ["2029-03-01T00:00:00Z", "2030-03-01T00:00:00Z", "2031-03-01T00:00:00Z"])
+        ends = E.expected_ends(E._parse_ts("2028-03-01T00:00:00Z"))
+        self.assertEqual(E._iso(ends["STEP3_END"]), "2031-03-01T00:00:00Z")
+        ends = E.expected_ends(E._parse_ts("2028-12-31T23:59:59Z"))  # a December date rolls the year correctly
+        self.assertEqual(E._iso(ends["STEP2_END_12M"]), "2029-12-31T00:00:00Z")
+
+    def test_wrong_end_extra_line_missing_line_date_only_and_bad_key_are_refused(self):
+        bad = [self.GOOD.replace("2029-12-03T00:00:00Z", "2029-12-04T00:00:00Z"),
+               self.GOOD.replace("2029-12-03T00:00:00Z", "2029-12-03T00:00:01Z"),
+               self.GOOD + "EXTRA=1\n",
+               "\n".join(self.GOOD.splitlines()[:3]),
+               self.GOOD.replace("E0=2026-12-03T10:15:30Z", "E0=2026-12-03"),
+               self.GOOD.replace("STEP2_END_24M", "STEP2_END_12M"),
+               self.GOOD.replace("E0=", "E1="),
+               self.GOOD.replace("=2026-12-03T10:15:30Z", " 2026-12-03T10:15:30Z")]
+        for txt in bad:
+            with self.assertRaises(E.E0FileError, msg=txt):
+                E.parse_e0_file(txt)
+
+
+class WindowAndMdd(unittest.TestCase):
+    def test_calendar_days_equal_paper_track_and_a_different_end_is_refused(self):
+        N = 900
+        datas = {f"C{i}": _series(N, 10 + i) for i in range(5)}
+        end = BASE + 700 * DAY
+        for e0, first_day in ((BASE + 400 * DAY + 5000, 401), (BASE + 400 * DAY, 401), (BASE + 400 * DAY - 1, 400)):  # E0 exactly on a decision time excludes that decision
+            res = V.paper_track(datas, e0_ms=e0, end_ms=end)
+            w = E.window(res, e0, end)
+            self.assertEqual(w["L"], res["calendar_days"])
+            self.assertEqual(w["n_counted"], res["counted_days"])
+            self.assertEqual(w["L"], 700 - first_day)  # decisions t[first_day] .. t[699]: the end is exclusive
+            self.assertTrue(w["complete"])
+        e0 = BASE + 400 * DAY + 5000
+        res = V.paper_track(datas, e0_ms=e0, end_ms=end)
+        with self.assertRaises(ValueError):
+            E.window(res, e0, end + 10 * DAY)
+
+    def test_window_is_incomplete_until_the_grid_reaches_the_exclusive_end(self):
+        N = 700
+        datas = {f"C{i}": _series(N, 10 + i) for i in range(5)}
+        e0, end = BASE + 400 * DAY, BASE + 700 * DAY
+        res = V.paper_track(datas, e0_ms=e0, end_ms=end)  # the last grid position is bar 699, whose open is end - 1 day
+        self.assertFalse(E.window(res, e0, end)["complete"])
+        self.assertEqual(E.evaluate_step2(res, e0, end, 0.3, False)["status"], "WINDOW_NOT_COMPLETE")
+        self.assertEqual(E.evaluate_step3(res, e0, end)["status"], "WINDOW_NOT_COMPLETE")
+
+    def test_mdd_is_a_positive_fraction_over_counted_days_from_a_unit_peak(self):
+        R = np.array([0.10, -0.20, 0.05, -0.10, 0.30])
+        eq = np.cumprod(1 + R)
+        peak = np.maximum.accumulate(np.r_[1.0, eq])[1:]
+        expect = float(((peak - eq) / peak).max())
+        self.assertGreater(expect, 0)
+        self.assertAlmostEqual(E._series_stats(R)["maxdd"], expect, places=12)
+        # a series that never falls below its first value has a drawdown of exactly 0, and one that starts with a loss counts it against the initial peak of 1.0
+        self.assertEqual(E._series_stats(np.array([0.1, 0.1]))["maxdd"], 0.0)
+        self.assertAlmostEqual(E._series_stats(np.array([-0.25, 0.1]))["maxdd"], 0.25, places=12)
+
+    def test_uncounted_days_are_dropped_from_the_equity_curve(self):
+        R = np.array([0.1, np.nan, -0.2, np.nan, 0.05])
+        Rh = np.array([0.0, -0.9, 0.0, 0.0, 0.0])  # a crash on an uncounted day must not enter any statistic
+        res, e0, end = make_res(R, Rb=np.where(np.isfinite(R), 0.0, np.nan), Rh=Rh)
+        w = E.window(res, e0, end)
+        nums = E._report_numbers(w)
+        self.assertEqual(nums["comparator2_buyhold"]["maxdd"], 0.0)
+        self.assertAlmostEqual(nums["rule"]["maxdd"], E._series_stats(np.array([0.1, -0.2, 0.05]))["maxdd"], places=12)
+        self.assertEqual(nums["rule"]["days"], 3)
+
+
+def _series(n, seed):
+    rng = np.random.default_rng(seed)
+    ret = 0.01 + 0.001 * rng.standard_normal(n)
+    c = 100.0 * np.cumprod(1.0 + ret)
+    o = np.r_[c[0], c[:-1]]
+    h, l = np.maximum(o, c) * 1.001, np.minimum(o, c) * 0.999
+    return dict(symbol="X", t=BASE + DAY * np.arange(n, dtype=np.int64), o=o, h=h, l=l, c=c, missing_days=0)
+
+
+class Step2(unittest.TestCase):
+    def run_step(self, rule_ret, hold_ret, d_min=0.3, final=False, nan_days=()):
+        R = np.array(rule_ret, float)
+        Rh = np.array(hold_ret, float)
+        for k in nan_days:
+            R[k] = np.nan
+        res, e0, end = make_res(R, Rb=np.where(np.isfinite(R), 0.0, np.nan), Rh=Rh)
+        return E.evaluate_step2(res, e0, end, d_min, final)
+
+    def test_pass_when_the_rule_drawdown_is_under_0_6_of_a_deep_enough_benchmark_drawdown(self):
+        out = self.run_step([0.0, -0.10, 0.02], [0.0, -0.50, 0.01])
+        self.assertEqual(out["status"], "PASS")
+        self.assertAlmostEqual(out["ratio"], 0.1 / 0.5, places=9)
+
+    def test_not_proven_when_the_ratio_is_above_the_threshold(self):
+        out = self.run_step([0.0, -0.40, 0.0], [0.0, -0.50, 0.0])
+        self.assertEqual((out["status"], round(out["ratio"], 6)), ("NOT PROVEN", 0.8))
+
+    def test_ratio_exactly_at_the_threshold_is_not_a_pass(self):
+        fake = {("rule",): dict(days=3, cum=0.0, maxdd=0.3), ("hold",): dict(days=3, cum=0.0, maxdd=0.5)}
+        calls = []
+
+        def stats(x):
+            calls.append(1)
+            return fake[("rule",)] if len(calls) == 1 else fake[("hold",)] if len(calls) == 3 else dict(days=3, cum=0.0, maxdd=0.0)
+
+        R = np.array([0.0, 0.0, 0.0])
+        res, e0, end = make_res(R, Rb=R, Rh=R)
+        with mock.patch.object(E, "_series_stats", stats):
+            out = E.evaluate_step2(res, e0, end, 0.3, False)
+        self.assertEqual(0.3 / 0.5, 0.6)
+        self.assertEqual((out["status"], out["ratio"]), ("NOT PROVEN", 0.6))
+
+    def test_benchmark_drawdown_exactly_d_min_is_enough_and_just_below_is_not(self):
+        calls = []
+
+        def stats(hold_dd):
+            def f(x):
+                calls.append(1)
+                return dict(days=3, cum=0.0, maxdd=0.1 if len(calls) % 3 == 1 else hold_dd if len(calls) % 3 == 0 else 0.0)
+            return f
+
+        R = np.array([0.0, 0.0, 0.0])
+        res, e0, end = make_res(R, Rb=R, Rh=R)
+        with mock.patch.object(E, "_series_stats", stats(0.30)):
+            self.assertEqual(E.evaluate_step2(res, e0, end, 0.30, False)["status"], "PASS")
+        calls.clear()
+        with mock.patch.object(E, "_series_stats", stats(0.2999)):
+            self.assertEqual(E.evaluate_step2(res, e0, end, 0.30, False)["status"], "INCONCLUSIVE")
+
+    def test_shallow_benchmark_at_12_months_extends_once_and_at_24_months_stays_inconclusive(self):
+        first = self.run_step([0.0, -0.01, 0.0], [0.0, -0.05, 0.0], d_min=0.30, final=False)
+        self.assertEqual((first["status"], first["reason"], first["extend"]), ("INCONCLUSIVE", "d_min", True))
+        last = self.run_step([0.0, -0.01, 0.0], [0.0, -0.05, 0.0], d_min=0.30, final=True)
+        self.assertEqual((last["status"], last["reason"], last["extend"]), ("INCONCLUSIVE", "d_min", False))
+
+    def test_coverage_threshold_is_95_percent_inclusive_and_a_coverage_failure_never_extends(self):
+        L = 100
+        base_rule = [0.0] * L
+        base_rule[10], base_rule[11] = -0.1, 0.0
+        hold = [0.0] * L
+        hold[10] = -0.5
+        ok = self.run_step(base_rule, hold, nan_days=range(5))  # 95 of 100 counted: exactly 0.95 is enough
+        self.assertEqual((ok["counted_days"], ok["status"]), (95, "PASS"))
+        low = self.run_step(base_rule, hold, nan_days=range(6))  # 94 of 100
+        self.assertEqual((low["status"], low["reason"], low["extend"]), ("INCONCLUSIVE", "coverage", False))
+        self.assertNotIn("ratio", low)
+
+    def test_invalid_d_min_is_refused(self):
+        for bad in (0.0, 1.0, -0.1, 30.0):
+            with self.assertRaises(ValueError):
+                self.run_step([0.0, -0.1, 0.0], [0.0, -0.5, 0.0], d_min=bad)
+
+
+class Bootstrap(unittest.TestCase):
+    def arrays(self, L=47, seed=3, nan_idx=(4, 5, 30)):
+        rng = np.random.default_rng(seed)
+        D = 0.001 + 0.01 * rng.standard_normal(L)
+        R = 0.002 + 0.02 * rng.standard_normal(L)
+        for k in nan_idx:
+            D[k] = np.nan
+            R[k] = np.nan
+        return D, R
+
+    def test_vectorised_means_equal_the_plain_transcription(self):
+        D, R = self.arrays()
+        for block in (30, 7):
+            mD, mR = E.bootstrap_means(D, R, n_boot=120, block=block, seed=11, chunk=17)
+            rD, rR = ref_bootstrap(D, R, 120, block, 11)
+            np.testing.assert_allclose(mD, rD, rtol=0, atol=1e-13)
+            np.testing.assert_allclose(mR, rR, rtol=0, atol=1e-13)
+
+    def test_same_seed_same_result_other_seed_other_result(self):
+        D, R = self.arrays()
+        a, _ = E.bootstrap_means(D, R, 200, 30, 5)
+        b, _ = E.bootstrap_means(D, R, 200, 30, 5)
+        c, _ = E.bootstrap_means(D, R, 200, 30, 6)
+        np.testing.assert_array_equal(a, b)
+        self.assertFalse(np.array_equal(a, c))
+
+    def test_chunking_does_not_change_the_result(self):
+        D, R = self.arrays(L=95)
+        a, _ = E.bootstrap_means(D, R, 300, 30, 9, chunk=300)
+        b, _ = E.bootstrap_means(D, R, 300, 30, 9, chunk=13)
+        np.testing.assert_array_equal(a, b)
+
+    def test_pairing_uses_the_same_positions_for_d_and_r(self):
+        rng = np.random.default_rng(2)
+        R = 0.01 * rng.standard_normal(90)
+        R[[3, 50]] = np.nan
+        D = 2.0 * R  # same NaN positions: every resample must give exactly twice the R mean
+        mD, mR = E.bootstrap_means(D, R, 150, 30, 4)
+        np.testing.assert_allclose(mD, 2.0 * mR, rtol=0, atol=1e-14)
+
+    def test_a_constant_series_has_equal_bounds(self):
+        D = np.full(120, 0.004)
+        mD, mR = E.bootstrap_means(D, D, 200, 30, 4)
+        self.assertTrue(np.allclose(mD, 0.004) and np.allclose(mR, 0.004))
+
+    def test_uncounted_days_keep_their_position_instead_of_closing_the_gap(self):
+        L = 60
+        D = np.arange(L, dtype=float)
+        D[10:20] = np.nan
+        D2 = D[np.isfinite(D)]  # what "removing the uncounted days" would resample instead
+        a, _ = E.bootstrap_means(D, D, 300, 30, 8)
+        b, _ = E.bootstrap_means(D2, D2, 300, 30, 8)
+        self.assertFalse(np.allclose(a, b))
+        rD, _ = ref_bootstrap(D, D, 300, 30, 8)
+        np.testing.assert_allclose(a, rD, atol=1e-12)
+
+    def test_block_wraps_around_the_end_of_the_window(self):
+        D = np.zeros(35)
+        D[0] = 1.0  # position 0 is reached by a block that starts near the end and wraps
+        starts_that_wrap = 0
+        rng = np.random.default_rng(1)
+        starts = rng.integers(0, 35, size=(200, 2))
+        for s in starts.ravel():
+            if s + 30 > 35:
+                starts_that_wrap += 1
+        self.assertGreater(starts_that_wrap, 0)
+        a, _ = E.bootstrap_means(D, D, 200, 30, 1)
+        rD, _ = ref_bootstrap(D, D, 200, 30, 1)
+        np.testing.assert_allclose(a, rD, atol=1e-13)
+
+    def test_resamples_are_truncated_to_the_window_length(self):
+        # L = 61 with block 30 gives m = 3 blocks = 90 positions, cut to 61: the mean is over 61 positions, not 90
+        D = np.arange(61, dtype=float)
+        mD, _ = E.bootstrap_means(D, D, 50, 30, 2)
+        rD, _ = ref_bootstrap(D, D, 50, 30, 2)
+        np.testing.assert_allclose(mD, rD, atol=1e-12)
+
+
+class Step3(unittest.TestCase):
+    L = 730
+
+    def case(self, mean_r, mean_d, sd_r=0.002, sd_d=0.0, seed=1, nan_days=(), n_boot=1500):
+        rng = np.random.default_rng(seed)
+        R = mean_r + sd_r * rng.standard_normal(self.L)
+        Rb = R - (mean_d + sd_d * rng.standard_normal(self.L))
+        for k in nan_days:
+            R[k] = np.nan
+        Rb = np.where(np.isfinite(R), Rb, np.nan)
+        res, e0, end = make_res(R, Rb=Rb, Rh=np.where(np.isfinite(R), 0.0005, 0.0))
+        return E.evaluate_step3(res, e0, end, n_boot=n_boot)
+
+    def test_pass_needs_both_lower_bounds_above_zero(self):
+        out = self.case(0.003, 0.002)
+        self.assertEqual(out["status"], "PASS")
+        self.assertGreater(out["lower_D"], 0)
+        self.assertGreater(out["lower_R"], 0)
+
+    def test_a_positive_difference_with_a_non_positive_return_bound_is_not_proven(self):
+        out = self.case(0.0003, 0.001, sd_r=0.03)
+        self.assertGreater(out["lower_D"], 0)
+        self.assertLessEqual(out["lower_R"], 0)
+        self.assertEqual(out["status"], "NOT PROVEN")
+
+    def test_a_positive_return_with_a_non_positive_difference_bound_is_not_proven(self):
+        out = self.case(0.003, 0.0, sd_d=0.02)
+        self.assertGreater(out["lower_R"], 0)
+        self.assertLessEqual(out["lower_D"], 0)
+        self.assertEqual(out["status"], "NOT PROVEN")
+
+    def test_fail_when_the_upper_bound_of_the_difference_is_below_zero_even_if_the_return_is_positive(self):
+        out = self.case(0.003, -0.002)
+        self.assertLess(out["upper_D"], 0)
+        self.assertGreater(out["lower_R"], 0)
+        self.assertEqual(out["status"], "FAIL")
+
+    def test_low_coverage_is_inconclusive_before_any_other_verdict(self):
+        out = self.case(0.003, -0.002, nan_days=range(0, 40))  # 690 of 730 counted = 94.5%
+        self.assertEqual((out["status"], out["reason"]), ("INCONCLUSIVE", "coverage"))
+        self.assertNotIn("lower_D", out)
+        ok = self.case(0.003, -0.002, nan_days=range(0, 36))  # 694 of 730 = 95.07%
+        self.assertEqual(ok["status"], "FAIL")
+
+    def test_bounds_are_the_5th_and_95th_percentiles_of_the_resampled_means(self):
+        rng = np.random.default_rng(5)
+        R = 0.001 + 0.01 * rng.standard_normal(200)
+        Rb = R - 0.0005 - 0.005 * rng.standard_normal(200)
+        res, e0, end = make_res(R, Rb=Rb, Rh=R * 0)
+        out = E.evaluate_step3(res, e0, end, n_boot=400)
+        mD, mR = ref_bootstrap(R - Rb, R, 400, 30, E.SEED)
+        self.assertAlmostEqual(out["lower_D"], float(np.percentile(mD, 5)), places=12)
+        self.assertAlmostEqual(out["upper_D"], float(np.percentile(mD, 95)), places=12)
+        self.assertAlmostEqual(out["lower_R"], float(np.percentile(mR, 5)), places=12)
+        self.assertAlmostEqual(out["upper_R"], float(np.percentile(mR, 95)), places=12)
+        self.assertAlmostEqual(out["mean_D"], float(np.mean(R - Rb)), places=12)
+
+    def test_report_numbers_are_present(self):
+        out = self.case(0.003, 0.002)
+        for k in ("rule", "comparator1_alwayslong_volscaled", "comparator2_buyhold", "avg_exposure_rule", "entries_rule", "counted_days", "calendar_days"):
+            self.assertIn(k, out)
+        self.assertAlmostEqual(out["avg_exposure_rule"], 0.7, places=12)
+        self.assertEqual(out["entries_rule"], 7)
+
+
+class PreregistrationConsistency(unittest.TestCase):
+    """The constants of the evaluator must be the numbers written in the preregistration text."""
+
+    def test_constants_match_the_preregistration(self):
+        txt = (REPO / "specs" / "trend-setup" / "PREREG_TREND_STEPS_v1.md").read_text(encoding="utf-8")
+        self.assertIn(f"default_rng({E.SEED})", txt)
+        self.assertIn("size=(10000, m)", txt)
+        self.assertIn("block length 30 calendar days", txt)
+        self.assertIn("**95%**", txt)
+        self.assertEqual((E.COVERAGE_MIN, E.RATIO_MAX, E.BLOCK, E.N_BOOT, E.LOWER_PCT, E.UPPER_PCT), (0.95, 0.6, 30, 10000, 5.0, 95.0))
+        self.assertIn("**PASS if < 0.6", txt)
+        self.assertIn("5th percentile", txt)
+
+
+class Render(unittest.TestCase):
+    def test_label_banner_and_core_lines_are_rendered(self):
+        R = np.array([0.0, -0.10, 0.02])
+        res, e0, end = make_res(R, Rb=R * 0, Rh=np.array([0.0, -0.5, 0.01]))
+        out = E.evaluate_step2(res, e0, end, 0.3, False)
+        notes = [dict(symbol="C0", status="OK", bars=3, missing_days=0, early_close_dropped=0, last="2024-01-01", sha256="ab")]
+        txt = E.render(out, e0, end, notes, "e" * 64, "v" * 64, label="REHEARSAL on a past window: plumbing check, not a result")
+        self.assertTrue(txt.startswith("**REHEARSAL on a past window: plumbing check, not a result**"))
+        self.assertIn("**status: PASS**", txt)
+        self.assertIn("ratio 0.200", txt)
+        self.assertNotIn("REHEARSAL", E.render(out, e0, end, notes, "e" * 64, "v" * 64))
+        out3 = E.evaluate_step3(*make_res(np.full(60, 0.001), Rb=np.zeros(60), Rh=np.zeros(60)), n_boot=200)
+        self.assertIn("seed 20261201", E.render(out3, e0, end, notes, "e" * 64, "v" * 64))
+
+
+class Cli(unittest.TestCase):
+    def test_an_incomplete_window_is_refused_without_network(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "E0.txt"
+            p.write_text("E0=2099-01-01T00:00:00Z\nSTEP2_END_12M=2100-01-01T00:00:00Z\nSTEP2_END_24M=2101-01-01T00:00:00Z\nSTEP3_END=2102-01-01T00:00:00Z\n", encoding="utf-8")
+            for argv in (["x", "step3", "--e0-file", str(p)], ["x", "step2", "--e0-file", str(p), "--window", "12", "--d-min", "0.3"]):
+                with self.assertRaises(SystemExit) as cm:
+                    E.main(argv)
+                self.assertIn("not complete", str(cm.exception))
+
+    def test_step2_needs_window_and_d_min_and_a_bad_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "E0.txt"
+            p.write_text("E0=2026-12-03T10:15:30Z\nSTEP2_END_12M=2027-12-03T00:00:00Z\nSTEP2_END_24M=2028-12-03T00:00:00Z\nSTEP3_END=2029-12-03T00:00:00Z\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                E.main(["x", "step2", "--e0-file", str(p)])
+            bad = Path(td) / "bad.txt"
+            bad.write_text("E0=2026-12-03\n", encoding="utf-8")
+            with self.assertRaises(E.E0FileError):
+                E.main(["x", "step3", "--e0-file", str(bad)])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

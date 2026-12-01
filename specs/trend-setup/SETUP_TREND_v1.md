@@ -1,6 +1,6 @@
 # Trend Setup v1 (DRAFT, UNPROVEN): v0 with an explicit execution policy, missing-data policy and exact E0
 
-Date: 2026-11-30 (second draft, after the second independent review of the same day). Status: DRAFT until the independent reviewer (GPT) has read it; nothing here is validated. v0 (`SETUP_TREND_v0.md`, `trendsetup.py`, its hashes, T0 = 2026-11-22 and its paper record) is **not edited and not replaced**: it stays as the descriptive record it always was.
+Date: 2026-12-01 (third draft; the second draft of 2026-11-30 followed the second independent review). The third draft adds one rule (exchange close time, section 2 item 6) and two report outputs; nothing else in the rule changed. Status: DRAFT until the independent reviewer (GPT) has read it; nothing here is validated. v0 (`SETUP_TREND_v0.md`, `trendsetup.py`, its hashes, T0 = 2026-11-22 and its paper record) is **not edited and not replaced**: it stays as the descriptive record it always was.
 
 ## 0. Summary in Persian (for the owner)
 
@@ -10,6 +10,8 @@ Date: 2026-11-30 (second draft, after the second independent review of the same 
 2. کوین بدون قیمت در یک روز، آن روز بازده صفر دارد. کوینی که روز تصمیم بار ندارد «بی‌داده» است: نقد می‌شود و سهم آن در مخرج می‌ماند، یعنی سهم بقیهٔ کوین‌ها خودبه‌خود بزرگ نمی‌شود.
 3. **(جدید)** روز گمشده یک تغییر وضعیت رسمی است: کوین که برمی‌گردد از صفر شروع می‌کند و وزن تازه می‌گیرد (در جدول TRADE است). هزینهٔ خروج در اولین روز بی‌داده و هزینهٔ ورود در بازگشت حساب می‌شود.
 4. **(جدید)** E0 لحظهٔ دقیق ادغام پیش‌ثبت (UTC، تا ثانیه) است نه فقط تاریخ. فقط روزی شمرده می‌شود که تصمیم آن (بسته‌شدن کندل قبلی) **بعد از** E0 باشد، و حساب کاغذی از صفر شروع می‌کند و وزن هر کوین در اولین تصمیم بعد از E0 تازه تعیین می‌شود.
+
+5. **(جدید، ۱ دسامبر)** کندل روزانه‌ای که صرافی آن را زودتر بسته (زمان بسته‌شدن ≠ زمان باز شدن + یک روز − یک میلی‌ثانیه، مثلاً تعمیر) دیگر به‌عنوان «قیمت بسته‌شدن آن روز» استفاده نمی‌شود: حذف و شمرده می‌شود و آن روز طبق بند ۳ روز گمشده است. کندل روزانهٔ BTC در ۸ فوریهٔ ۲۰۱۸ چنین کندلی بود (حدود ۲۸ دقیقه پس از باز شدن بسته شد) و در دادهٔ v0 ماند. مقدار اثر آن روی عددهای تاریخی اندازه‌گیری نشده. خروجی کاغذی حالا میزان سرمایه‌گذاری روزانه و تعداد ورودها را هم می‌دهد (برای گزارش پیش‌ثبت).
 
 بقیهٔ قاعده (Donchian، نوسان، سقف ۰٫۵، گرم‌شدن ۲۶۰ روز، ۲۶ کوین، هزینهٔ ۰٫۰۸٪ هر سمت) از کد v0 بدون تغییر می‌آید و هشِ آن قفل است. هنوز هیچ‌چیز اثبات نشده.
 
@@ -35,9 +37,11 @@ The second review (2026-11-30) found two defects in the first v1 draft; both wer
 4. **Exact E0.** E0 is an exact UTC instant (`YYYY-MM-DDTHH:MM:SSZ`; a date without a time is refused). A day j counts only if its decision time `t[j]` (the close of bar j-1, equal to the open of day j) is strictly after E0, and, if an end is given, `t[j]` is strictly before it (the end is exclusive). The paper account starts flat; every coin's target is set afresh at the first eligible decision, so no weight from an earlier decision is carried in and the entry cost is paid once on the whole book.
 5. **Exact comparator names, and a second comparator.** (a) *Always-long, volatility-scaled*: weight = `scale` every day, same coins, same denominator and costs (v0's `Rb`). (b) *Raw equal-weight buy-and-hold*: the coins active at the first counted decision, bought equally once, never rebalanced, no scaling, entry cost once. A coin whose open is missing is marked at its last observed open (forward fill) and stays at that value with no further return and no exit cost; a delisting to a price near zero is **not** modelled. This favours the benchmark: it can only make a drawdown comparison in Step 2 harder for the rule. Comparator (a) must not be called buy-and-hold.
 
+6. **Exchange close time (third draft).** A daily bar is used only if its exchange close time (kline field 6) equals its open time + one day - 1 ms. Any other close time means the bar was cut short (or is malformed in time), so its high, low and close do not cover the day: the bar is dropped, counted per coin (`early_close_dropped` in the data table) and the day is a missing day under item 3 (the coin is cash that day, exit cost on that day, entry cost on return). v0's loader never looked at this field; v1 does it in its own loader (`fetch_klines_v1`, `load_universe_v1`) and does not change v0. The paper track also returns, per counted day, the invested fraction of equity (sum of held slice weights divided by the number of members) and, for the rule, the number of entries (a coin going from flat to a positive weight; the first counted day starts flat, so the initial positions count). Both are report items of the preregistration and change no return.
+
 ## 3. What stays exactly as v0
 
-The Donchian states N = 10, 20, 30, 55, 100 with strict comparisons (entry: close > max of the previous N highs; exit: close < min of the previous N//2 lows), signal = mean of the five states, vol30 = population standard deviation of the last 30 simple returns x sqrt(365), cap 0.50, 260-bar warm-up (0-based index >= 260), the 26-coin universe, daily UTC bars, decision at the close and fill at the next open, cost 0.08% per side charged on each coin's own-slice weight change divided by the number of members. v1 imports these from `trendsetup.py` and refuses to run unless that file's SHA-256 is the pinned one below.
+The Donchian states N = 10, 20, 30, 55, 100 with strict comparisons (entry: close > max of the previous N highs; exit: close < min of the previous N//2 lows), signal = mean of the five states, vol30 = population standard deviation of the last 30 simple returns x sqrt(365), cap 0.50, 260-bar warm-up (0-based index >= 260), the 26-coin universe, daily UTC bars, decision at the close and fill at the next open, cost 0.08% per side charged on each coin's own-slice weight change divided by the number of members. v1 imports these from `trendsetup.py` (the loader excepted, item 6) and refuses to run unless that file's SHA-256 is the pinned one below.
 
 ## 4. Dates
 
@@ -53,19 +57,20 @@ The Donchian states N = 10, 20, 30, 55, 100 with strict comparisons (entry: clos
 ## 6. Hashes (frozen for v1 before E0)
 
 - `trendsetup.py` (v0 primitives, pinned): `e5e17e3de5d8ed36b33712726cfe81256a0ee7ec8ad66cf87f2885fd3fc2bc6f`
-- `trendsetup_v1.py`: `f578b1dbff4fdc1027331706594098cf7b191b08deb8e88ee500596b6f159345`
+- `trendsetup_v1.py`: `a29bd47a7911c4b4de289ef815f2dd6b89e82ea454cdf190d576d3773668e863`
 
 ## 7. Known limitations (stated before E0)
 
-- Same author for code and tests; the 26 synthetic tests were mutation-checked by me (12 seeded bugs, all caught), which is not an independent review. No independent review of v1 exists yet. All tests are synthetic; none compares v1 with a second implementation or with real exchange data.
+- Same author for code and tests; the 37 synthetic tests were mutation-checked by me (12 seeded bugs in the second draft and 10 more for the third-draft code, all caught), which is not an independent review. No independent review of v1 exists yet. All tests are synthetic; none compares v1 with a second implementation or with real exchange data.
 - **Policy A does not keep the 0.50 volatility target between changes.** If volatility rises after a change, the real risk of that position is above the 0.50 target until the next change. The 35% review and the 40% stop are portfolio drawdown controls; they do not hold each position under 0.50. v1 adds no extra rule because that would be a new parameter. **v1 must not be used as live position sizing until the owner has explicitly accepted this risk or a later version resolves it** (a possible later version: reduce a weight when volatility pushes it above the cap, never increase it before the next signal change; it needs its own version, tests and E0).
 - The paper track uses fixed cost assumptions and contains no measured KCEX fills, spread, slippage or withdrawal cost. It must never be described as a result after real execution costs.
-- A delisted or stale coin is cash from its first stale day, with the exit cost paid once; a delisting loss before that day is not modelled. All 26 coins have 0 missing days in the history used so far, so none of these rules has been exercised on real data.
+- A delisted or stale coin is cash from its first stale day, with the exit cost paid once; a delisting loss before that day is not modelled. All 26 coins had 0 missing days in the history used under v0, so the missing-data rules have not been exercised on real data; the close-time check can create missing days (at least BTCUSDT 2018-02-08), and its effect on any historical v1 number is not measured.
 - The buy-and-hold benchmark keeps a coin whose data ended at its last observed open (section 2, item 5).
 - Indicators run on the observed bars across a gap, as in v0.
 - Every limitation in v0 section 8 still applies (survivorship, strong 2023-26 rally, Binance spot as a proxy, no taxes or exchange risk).
 
 ## 8. Change log
 
+- 2026-12-01 (third draft): open item 4 of the preregistration. Exchange close-time check in a v1 loader (section 2 item 6), exposure and entries as report outputs of `paper_track`. 37 tests, 10 further seeded bugs caught. v1 hash changed (see section 6); v0 hash unchanged. The independent reviewer has read the first and the second draft only; this third draft is a proposal for the reviewer to confirm or reject, not a decision.
 - 2026-11-30 (first draft): v1 after the 2026-11-29 review. v0 untouched. Items addressed: P1-01, P1-02, P2-01 (exact-equality boundary tests), P2-02 (comparator names). Not addressed here: P1-03, P1-04 (Strategy Tester), P1-05 (Zero-Pip workflow), P2-03, P2-04.
 - 2026-11-30 (second draft): after the second review. P1-01 (gap state: reset, exit and entry cost, TRADE row), P1-02 (E0 as an exact instant, decision strictly after E0, account starts flat with fresh targets), P2-02 (fixed member denominator; stale coin is cash), P2-03 (buy-and-hold marking of a coin whose data ends). P2-01 (policy A and the 0.50 target) is kept as a documented limitation with the live-use condition above. 26 tests, 12 seeded bugs caught. v1 hash changed; v0 hash unchanged.
