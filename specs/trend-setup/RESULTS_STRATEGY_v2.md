@@ -2,7 +2,7 @@
 
 Description of the past on public Binance spot data. **Not evidence of any future return.** Same author for code and tests; no independent review of v2 yet. The Alert B and trend rules were both seen on (parts of) this history.
 
-Run on commit `20cf3c9` (request `STRATEGY_REQUEST_V2.txt`, rerun note 1), tool sha256 `ca07edcb23b2e846c6aa81078e40396d0a7e4cfc5e3eb1769de5b356963aca99` (`CODE_SHA256_STRATEGY_V2.txt`), fixed data end `--now-ms 1795395600000 --asof-ms 1795392000000`, 41 synthetic v2 tests passed first. The full JSON is `research/trend-setup/STRATEGY_RESULT_v2_run.json.gz` (gzip of the tool's JSON). A first run (Actions run 46497867410, commit `064bd94`) stopped on a bar with a non-standard close time and produced no statistic.
+Run on commit `20cf3c9` (request `STRATEGY_REQUEST_V2.txt`, rerun note 1), tool sha256 `ca07edcb23b2e846c6aa81078e40396d0a7e4cfc5e3eb1769de5b356963aca99` (`CODE_SHA256_STRATEGY_V2.txt`), fixed data end `--now-ms 1795395600000 --asof-ms 1795392000000`, 41 synthetic v2 tests passed first. The full JSON is `research/trend-setup/STRATEGY_RESULT_v2_run.json.gz` (gzip of the tool's JSON). A first run (Actions run 46497867410, commit `064bd94`) stopped on a bar with a non-standard close time and produced no statistic. The workflow re-ran by itself when the commit that recorded these results touched the request file (Actions run 46547505198, commit `29fc7a9`, same tool, same fixed data end): its decoded JSON is identical to the stored file, so the result reproduces from public Binance data a day later.
 
 ## 1. Data (what the new close-time check found)
 
