@@ -10,3 +10,6 @@ stated before the run: description of the past, not evidence. No criterion and n
 rerun note 1 (2026-11-30): the first v2 run (commit 064bd94, tool sha256 3aae29b9..., Actions run 46497867410) refused the whole data set because at least one BTCUSDT bar from the exchange has a close time that is not
   open + interval - 1 ms (error raised before any statistic). Which bar(s) is not known until the next run lists them. Run 2 changes only that handling: such a bar is dropped, counted and listed, and becomes a
   missing hour/day (so every path that depends on it is UNKNOWN_GAP). Nothing else changed; no number from run 1 exists. The fixed data end is the same.
+
+run 2 outcome (2026-11-30): Actions run 46498315493 succeeded on commit 20cf3c9 (tool sha256 ca07edcb...). 14 hourly and 1 daily BTCUSDT bar had a non-standard close time and were dropped, so the data hashes differ from v1
+  exactly by those bars (the pre-stated no-comparison rule is overridden for that reason and the override is recorded in specs/trend-setup/RESULTS_STRATEGY_v2.md). Output: STRATEGY_RESULT_v2_run.json.gz.
