@@ -18,7 +18,7 @@ BASE = 1_700_000_000_000 // DAY * DAY
 REPO = Path(__file__).resolve().parents[2]
 
 
-def make_res(R, Rb=None, Rh=None):
+def make_res(R, Rb=None, Rh=None, thin=()):
     """A paper_track-shaped result for a window that exactly covers the series: grid positions 0, 1 (warm-up), then len(R) calendar days, then one closing position.
     e0 = t[1] and end = t[-1] (exclusive) reproduce the calendar days."""
     R = np.asarray(R, float)
@@ -33,7 +33,16 @@ def make_res(R, Rb=None, Rh=None):
         a[2:2 + L] = x
         full[k] = a
     last = 2 + L  # position of the closing grid point
-    res = dict(t=t, entries=7, first=2, calendar_days=L, counted_days=int(np.isfinite(R).sum()), **full)
+    flags = {}
+    for k, bad in (("unpriced", ~np.isfinite(R)), ("unpriced_comp1", ~np.isfinite(Rb)), ("thin", np.zeros(L, bool))):
+        a = np.zeros(n, bool)
+        a[2:2 + L] = bad
+        flags[k] = a
+    for k in thin:  # days listed in thin are explained as thin instead of unpriced (for both series)
+        flags["thin"][2 + k] = True
+        flags["unpriced"][2 + k] = flags["unpriced_comp1"][2 + k] = False
+    res = dict(t=t, entries=7, first=2, calendar_days=L, counted_days=int(np.isfinite(R).sum()), thin_days=int(flags["thin"].sum()), unpriced_days=int(flags["unpriced"].sum()),
+               unpriced_days_comp1=int(flags["unpriced_comp1"].sum()), **flags, **full)
     e0 = int(t[1])
     end = int(t[last])
     return res, e0, end
@@ -135,6 +144,37 @@ class WindowAndMdd(unittest.TestCase):
         self.assertAlmostEqual(nums["rule"]["maxdd"], E._series_stats(np.array([0.1, -0.2, 0.05]))["maxdd"], places=12)
         self.assertEqual(nums["rule"]["days"], 3)
 
+    def test_a_day_is_counted_only_if_rule_comparator1_and_comparator2_all_have_a_return(self):
+        R = np.array([0.1, 0.1, 0.1, 0.1, 0.1])
+        Rb = np.array([0.0, np.nan, 0.0, 0.0, 0.0])  # unpriced for comparator 1 on day 1
+        Rh = np.array([0.0, 0.0, np.nan, 0.0, 0.0])  # comparator 2 without a return on day 2
+        res, e0, end = make_res(R, Rb=Rb, Rh=Rh)
+        w = E.window(res, e0, end)
+        self.assertEqual((w["L"], w["n_counted"]), (5, 3))
+        self.assertEqual(list(w["counted"]), [True, False, False, True, True])
+        self.assertTrue(np.array_equal(np.isfinite(w["D"]), w["counted"]), "D is defined exactly on the counted days")
+        self.assertEqual((w["unpriced_days_comp1"], w["comparator2_missing_days"], w["unpriced_days"], w["thin_days"]), (1, 1, 0, 0))
+
+    def test_a_day_without_a_return_and_without_a_reason_is_refused(self):
+        R = np.array([0.1, np.nan, 0.1, 0.1])
+        res, e0, end = make_res(R, Rb=np.where(np.isfinite(R), 0.0, np.nan), Rh=R * 0)
+        res["unpriced"][3] = False  # the paper track would never produce this: the evaluator must not accept a silently lost day
+        with self.assertRaises(ValueError):
+            E.window(res, e0, end)
+        res2, e02, end2 = make_res(R, Rb=np.where(np.isfinite(R), 0.0, np.nan), Rh=R * 0, thin=(1,))
+        self.assertEqual(E.window(res2, e02, end2)["thin_days"], 1)
+
+    def test_the_real_paper_track_always_explains_an_uncounted_day(self):
+        N, g = 900, 600
+        datas = {f"C{i}": _series(N, 10 + i) for i in range(5)}
+        datas["C0"] = dict(datas["C0"], **{k: np.delete(datas["C0"][k], [g, g + 1]) for k in ("t", "o", "h", "l", "c")}, missing_days=2)
+        e0, end = BASE + 400 * DAY + 5000, BASE + 800 * DAY
+        res = V.paper_track(datas, e0_ms=e0, end_ms=end)
+        w = E.window(res, e0, end)  # raises if a day lost its flag
+        self.assertGreater(w["L"] - w["n_counted"], 0)
+        self.assertEqual(E.evaluate_step3(res, e0, end)["status"], "INCONCLUSIVE")
+        self.assertEqual(E.evaluate_step2(res, e0, end, 0.3, True)["status"], "INCONCLUSIVE")
+
 
 def _series(n, seed):
     rng = np.random.default_rng(seed)
@@ -201,17 +241,22 @@ class Step2(unittest.TestCase):
         last = self.run_step([0.0, -0.01, 0.0], [0.0, -0.05, 0.0], d_min=0.30, final=True)
         self.assertEqual((last["status"], last["reason"], last["extend"]), ("INCONCLUSIVE", "d_min", False))
 
-    def test_coverage_threshold_is_95_percent_inclusive_and_a_coverage_failure_never_extends(self):
+    def test_every_calendar_day_must_be_counted_and_a_coverage_failure_never_extends(self):
         L = 100
-        base_rule = [0.0] * L
-        base_rule[10], base_rule[11] = -0.1, 0.0
+        rule = [0.0] * L
+        rule[10], rule[11] = -0.1, 0.0
         hold = [0.0] * L
         hold[10] = -0.5
-        ok = self.run_step(base_rule, hold, nan_days=range(5))  # 95 of 100 counted: exactly 0.95 is enough
-        self.assertEqual((ok["counted_days"], ok["status"]), (95, "PASS"))
-        low = self.run_step(base_rule, hold, nan_days=range(6))  # 94 of 100
-        self.assertEqual((low["status"], low["reason"], low["extend"]), ("INCONCLUSIVE", "coverage", False))
+        ok = self.run_step(rule, hold)  # 100 of 100
+        self.assertEqual((ok["counted_days"], ok["status"]), (100, "PASS"))
+        low = self.run_step(rule, hold, nan_days=[3])  # 99 of 100: one unpriced day is enough to make the window INCONCLUSIVE
+        self.assertEqual((low["status"], low["reason"], low["extend"], low["uncounted_days"], low["unpriced_days_rule"]), ("INCONCLUSIVE", "coverage", False, 1, 1))
         self.assertNotIn("ratio", low)
+        res, e0, end = make_res(np.array(rule, float), Rb=np.zeros(L), Rh=np.array(hold, float), thin=())
+        res["R"][2 + 5] = np.nan
+        res["thin"][2 + 5] = True
+        thin_out = E.evaluate_step2(res, e0, end, 0.3, False)
+        self.assertEqual((thin_out["status"], thin_out["reason"], thin_out["thin_days"], thin_out["extend"]), ("INCONCLUSIVE", "coverage", 1, False))
 
     def test_invalid_d_min_is_refused(self):
         for bad in (0.0, 1.0, -0.1, 30.0):
@@ -334,12 +379,12 @@ class Step3(unittest.TestCase):
         self.assertGreater(out["lower_R"], 0)
         self.assertEqual(out["status"], "FAIL")
 
-    def test_low_coverage_is_inconclusive_before_any_other_verdict(self):
-        out = self.case(0.003, -0.002, nan_days=range(0, 40))  # 690 of 730 counted = 94.5%
-        self.assertEqual((out["status"], out["reason"]), ("INCONCLUSIVE", "coverage"))
+    def test_one_uncounted_day_is_inconclusive_before_any_other_verdict(self):
+        out = self.case(0.003, -0.002, nan_days=[400])  # 729 of 730 counted: no verdict from the bootstrap
+        self.assertEqual((out["status"], out["reason"], out["uncounted_days"]), ("INCONCLUSIVE", "coverage", 1))
         self.assertNotIn("lower_D", out)
-        ok = self.case(0.003, -0.002, nan_days=range(0, 36))  # 694 of 730 = 95.07%
-        self.assertEqual(ok["status"], "FAIL")
+        full = self.case(0.003, -0.002)
+        self.assertEqual(full["status"], "FAIL")
 
     def test_bounds_are_the_5th_and_95th_percentiles_of_the_resampled_means(self):
         rng = np.random.default_rng(5)
@@ -370,10 +415,45 @@ class PreregistrationConsistency(unittest.TestCase):
         self.assertIn(f"default_rng({E.SEED})", txt)
         self.assertIn("size=(10000, m)", txt)
         self.assertIn("block length 30 calendar days", txt)
-        self.assertIn("**95%**", txt)
-        self.assertEqual((E.COVERAGE_MIN, E.RATIO_MAX, E.BLOCK, E.N_BOOT, E.LOWER_PCT, E.UPPER_PCT), (0.95, 0.6, 30, 10000, 5.0, 95.0))
+        self.assertIn("**100%**", txt)
+        self.assertIn(f"numpy {E.REQUIRED_NUMPY}", txt)
+        self.assertEqual((E.COVERAGE_MIN, E.RATIO_MAX, E.BLOCK, E.N_BOOT, E.LOWER_PCT, E.UPPER_PCT), (1.0, 0.6, 30, 10000, 5.0, 95.0))
         self.assertIn("**PASS if < 0.6", txt)
         self.assertIn("5th percentile", txt)
+
+
+class WorkflowConsistency(unittest.TestCase):
+    WF = REPO / ".github" / "workflows"
+
+    def test_every_trend_v1_workflow_pins_the_enforced_numpy(self):
+        import re
+        for name in ("verify-trend-setup-v1.yml", "run-trend-setup-v1.yml", "run-trend-eval.yml"):
+            txt = (self.WF / name).read_text(encoding="utf-8")
+            pins = re.findall(r"numpy==([0-9][0-9A-Za-z.]*)", txt)
+            self.assertTrue(pins, name)
+            self.assertEqual(set(pins), {E.REQUIRED_NUMPY}, name)
+
+    def test_the_official_workflow_uses_the_committed_inputs_and_no_free_parameter(self):
+        txt = (self.WF / "run-trend-eval.yml").read_text(encoding="utf-8")
+        for needle in ("specs/trend-setup/E0.txt", "specs/trend-setup/D_MIN.txt", "--d-min-file specs/trend-setup/D_MIN.txt", "--e0-file specs/trend-setup/E0.txt", "workflow_dispatch",
+                       "sha256sum -c CODE_SHA256_V1.txt", "sha256sum -c CODE_SHA256_EVAL.txt", "test_evaluate_trend_steps.py", "test_trendsetup_v1.py"):
+            self.assertIn(needle, txt)
+        self.assertNotIn("--label", txt, "an official run carries no rehearsal label")
+        self.assertNotIn("--d-min ", txt)
+        self.assertEqual(E.OFFICIAL_E0.relative_to(REPO).as_posix(), "specs/trend-setup/E0.txt")
+        self.assertEqual(E.OFFICIAL_D_MIN.relative_to(REPO).as_posix(), "specs/trend-setup/D_MIN.txt")
+
+    def test_the_snapshot_workflow_gives_the_table_the_same_e0_and_the_rehearsal_is_labelled(self):
+        txt = (self.WF / "run-trend-setup-v1.yml").read_text(encoding="utf-8")
+        self.assertIn('E0_ARG="--e0 $(grep', txt)
+        self.assertIn("trendsetup_v1.py table", txt)
+        self.assertIn("--d-min-file research/trend-setup/REHEARSAL_D_MIN.txt", txt)
+        self.assertEqual(txt.count("--label"), 2)
+        self.assertNotIn("--d-min 0", txt)
+
+    def test_the_rehearsal_files_parse(self):
+        E.parse_e0_file((E.HERE / "REHEARSAL_E0.txt").read_text())
+        self.assertEqual(E.parse_d_min_file((E.HERE / "REHEARSAL_D_MIN.txt").read_text()), 0.30)
 
 
 class Render(unittest.TestCase):
@@ -388,29 +468,158 @@ class Render(unittest.TestCase):
         self.assertIn("ratio 0.200", txt)
         self.assertNotIn("REHEARSAL", E.render(out, e0, end, notes, "e" * 64, "v" * 64))
         out3 = E.evaluate_step3(*make_res(np.full(60, 0.001), Rb=np.zeros(60), Rh=np.zeros(60)), n_boot=200)
-        self.assertIn("seed 20261201", E.render(out3, e0, end, notes, "e" * 64, "v" * 64))
+        txt3 = E.render(out3, e0, end, notes, "e" * 64, "v" * 64, official=True)
+        self.assertIn("seed 20261201", txt3)
+        self.assertIn("official run: True", txt3)
+        self.assertIn("uncounted days 0: thin", txt3)
+        self.assertIn("not independent observations", txt3)
+
+
+class RenderInconclusive(unittest.TestCase):
+    def test_an_inconclusive_report_lists_the_uncounted_days_by_cause_without_failing(self):
+        R = np.array([0.0, 0.1, np.nan, 0.0, np.nan, 0.0])
+        res, e0, end = make_res(R, Rb=np.where(np.isfinite(R), 0.0, np.nan), Rh=R * 0, thin=(4,))
+        notes = [dict(symbol="C0", status="OK", bars=3, missing_days=0, early_close_dropped=0, last="2024-01-01", sha256="ab")]
+        for out in (E.evaluate_step2(res, e0, end, 0.3, False), E.evaluate_step3(res, e0, end, n_boot=50)):
+            self.assertEqual((out["status"], out["reason"], out["uncounted_days"], out["thin_days"], out["unpriced_days_rule"]), ("INCONCLUSIVE", "coverage", 2, 1, 1))
+            txt = E.render(out, e0, end, notes, "e" * 64, "v" * 64)
+            self.assertIn("**status: INCONCLUSIVE** (coverage)", txt)
+            self.assertIn("uncounted days 2: thin (fewer than 3 active coins) 1, unpriced for the rule 1", txt)
+            self.assertNotIn("| rule (policy A) |", txt)
+
+
+class FrozenFiles(unittest.TestCase):
+    NAMES = ("trendsetup.py", "trendsetup_v1.py", "evaluate_trend_steps.py", "CODE_SHA256_V1.txt", "CODE_SHA256_EVAL.txt")
+
+    def copy(self, td):
+        for n in self.NAMES:
+            (Path(td) / n).write_bytes((E.HERE / n).read_bytes())
+        return Path(td)
+
+    def test_the_committed_files_verify_and_return_their_hashes(self):
+        got = E.verify_frozen_files()
+        self.assertEqual(set(got), {"trendsetup.py", "trendsetup_v1.py", "evaluate_trend_steps.py"})
+        self.assertEqual(got["trendsetup.py"], V.V0_SHA256)
+
+    def test_a_changed_file_or_a_missing_hash_line_is_refused(self):
+        for name in ("trendsetup_v1.py", "evaluate_trend_steps.py", "trendsetup.py"):
+            with tempfile.TemporaryDirectory() as td:
+                d = self.copy(td)
+                (d / name).write_bytes((d / name).read_bytes() + b"\n# changed\n")
+                with self.assertRaises(E.FrozenFileError, msg=name):
+                    E.verify_frozen_files(d)
+        with tempfile.TemporaryDirectory() as td:
+            d = self.copy(td)
+            lines = [ln for ln in (d / "CODE_SHA256_EVAL.txt").read_text().splitlines() if "evaluate_trend_steps.py" not in ln]
+            (d / "CODE_SHA256_EVAL.txt").write_text("\n".join(lines) + "\n")
+            with self.assertRaises(E.FrozenFileError):
+                E.verify_frozen_files(d)
+
+    def test_v0_that_matches_the_hash_file_but_not_the_pin_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = self.copy(td)
+            new = (d / "trendsetup.py").read_bytes() + b"\n# changed\n"
+            (d / "trendsetup.py").write_bytes(new)
+            import hashlib
+            h = hashlib.sha256(new).hexdigest()
+            lines = [(f"{h}  trendsetup.py" if ln.endswith("trendsetup.py") else ln) for ln in (d / "CODE_SHA256_V1.txt").read_text().splitlines()]
+            (d / "CODE_SHA256_V1.txt").write_text("\n".join(lines) + "\n")
+            with self.assertRaises(E.FrozenFileError):
+                E.verify_frozen_files(d)
+
+
+class InputFiles(unittest.TestCase):
+    def test_d_min_file_is_one_line_with_a_fraction(self):
+        self.assertEqual(E.parse_d_min_file("D_MIN=0.30\n"), 0.30)
+        self.assertEqual(E.parse_d_min_file("\nD_MIN=0.3\n\n"), 0.3)
+        for bad in ("D_MIN=30\n", "D_MIN=1.0\n", "D_MIN=0.0\n", "D_MIN=0.30\nD_MIN=0.40\n", "", "D_MIN = 0.30\n", "D_MIN=0.30 # note\n", "d_min=0.3\n", "D_MIN=.3\n", "D_MIN=0.30001\n", "D_MIN=-0.3\n"):
+            with self.assertRaises(E.E0FileError, msg=repr(bad)):
+                E.parse_d_min_file(bad)
+
+    def test_numpy_version_is_enforced(self):
+        E.require_numpy(E.REQUIRED_NUMPY)
+        for v in ("2.5.2", "2.5.4", "1.26.4", "2.5.3rc1"):
+            with self.assertRaises(SystemExit, msg=v):
+                E.require_numpy(v)
+        self.assertEqual(np.__version__, E.REQUIRED_NUMPY, "the tests themselves must run on the preregistered numpy")
 
 
 class Cli(unittest.TestCase):
+    E0_FUTURE = "E0=2099-01-01T00:00:00Z\nSTEP2_END_12M=2100-01-01T00:00:00Z\nSTEP2_END_24M=2101-01-01T00:00:00Z\nSTEP3_END=2102-01-01T00:00:00Z\n"
+
+    def files(self, td):
+        p, d = Path(td) / "E0.txt", Path(td) / "D_MIN.txt"
+        p.write_text(self.E0_FUTURE, encoding="utf-8")
+        d.write_text("D_MIN=0.30\n", encoding="utf-8")
+        return p, d
+
     def test_an_incomplete_window_is_refused_without_network(self):
         with tempfile.TemporaryDirectory() as td:
-            p = Path(td) / "E0.txt"
-            p.write_text("E0=2099-01-01T00:00:00Z\nSTEP2_END_12M=2100-01-01T00:00:00Z\nSTEP2_END_24M=2101-01-01T00:00:00Z\nSTEP3_END=2102-01-01T00:00:00Z\n", encoding="utf-8")
-            for argv in (["x", "step3", "--e0-file", str(p)], ["x", "step2", "--e0-file", str(p), "--window", "12", "--d-min", "0.3"]):
+            p, d = self.files(td)
+            for argv in (["x", "step3", "--e0-file", str(p), "--label", "rehearsal"], ["x", "step2", "--e0-file", str(p), "--window", "12", "--d-min-file", str(d), "--label", "rehearsal"]):
                 with self.assertRaises(SystemExit) as cm:
                     E.main(argv)
                 self.assertIn("not complete", str(cm.exception))
 
-    def test_step2_needs_window_and_d_min_and_a_bad_file_is_refused(self):
+    def test_a_run_on_another_file_without_a_label_is_refused_before_any_data_is_read(self):
         with tempfile.TemporaryDirectory() as td:
-            p = Path(td) / "E0.txt"
-            p.write_text("E0=2026-12-03T10:15:30Z\nSTEP2_END_12M=2027-12-03T00:00:00Z\nSTEP2_END_24M=2028-12-03T00:00:00Z\nSTEP3_END=2029-12-03T00:00:00Z\n", encoding="utf-8")
-            with self.assertRaises(SystemExit):
-                E.main(["x", "step2", "--e0-file", str(p)])
+            p, d = self.files(td)
+            for argv in (["x", "step3", "--e0-file", str(p)], ["x", "step2", "--e0-file", str(p), "--window", "12", "--d-min-file", str(d)], ["x", "step3", "--e0-file", str(p), "--label", "  "]):
+                with self.assertRaises(SystemExit) as cm:
+                    E.main(argv)
+                self.assertIn("--label", str(cm.exception))
+            # the official E0 file with a rehearsal D_min file is not an official step 2 run either
+            with self.assertRaises(SystemExit) as cm:
+                E.main(["x", "step2", "--e0-file", str(E.OFFICIAL_E0), "--window", "12", "--d-min-file", str(d)])
+            self.assertIn("--label", str(cm.exception))
+
+    def test_the_official_paths_need_no_label(self):
+        # Before E0 is published the files are absent (a clear input error); afterwards the window is not complete for a long time. Either way the refusal is not about the label.
+        with self.assertRaises(SystemExit) as cm:
+            E.main(["x", "step3", "--e0-file", str(E.OFFICIAL_E0)])
+        self.assertNotIn("--label", str(cm.exception))
+
+    def test_unknown_repeated_and_missing_options_are_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            p, d = self.files(td)
+            bad = (["x", "step3", "--e0-file", str(p), "--window", "12"], ["x", "step3", "--e0-file", str(p), "--e0-file", str(p)], ["x", "step3"], ["x", "step9", "--e0-file", str(p)],
+                   ["x", "step3", "--e0-file", str(p), "--label"], ["x", "step2", "--e0-file", str(p), "--d-min", "0.3", "--window", "12", "--label", "r"], ["x"])
+            for argv in bad:
+                with self.assertRaises(SystemExit, msg=str(argv)):
+                    E.main(argv)
+
+    def test_step2_needs_window_and_a_d_min_file_and_a_bad_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as td:
+            p, d = self.files(td)
+            for argv in (["x", "step2", "--e0-file", str(p), "--label", "r"], ["x", "step2", "--e0-file", str(p), "--d-min-file", str(d), "--label", "r"], ["x", "step2", "--e0-file", str(p), "--window", "12", "--label", "r"]):
+                with self.assertRaises(SystemExit):
+                    E.main(argv)
             bad = Path(td) / "bad.txt"
             bad.write_text("E0=2026-12-03\n", encoding="utf-8")
-            with self.assertRaises(E.E0FileError):
-                E.main(["x", "step3", "--e0-file", str(bad)])
+            with self.assertRaises(SystemExit) as cm:
+                E.main(["x", "step3", "--e0-file", str(bad), "--label", "r"])
+            self.assertIn("input file check failed", str(cm.exception))
+            bad_d = Path(td) / "bad_d.txt"
+            bad_d.write_text("D_MIN=30\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as cm:
+                E.main(["x", "step2", "--e0-file", str(p), "--window", "12", "--d-min-file", str(bad_d), "--label", "r"])
+            self.assertIn("input file check failed", str(cm.exception))
+
+    def test_a_wrong_numpy_or_a_changed_frozen_file_stops_before_anything_else(self):
+        with tempfile.TemporaryDirectory() as td:
+            p, d = self.files(td)
+            argv = ["x", "step3", "--e0-file", str(p), "--label", "r"]
+            with mock.patch.object(E, "REQUIRED_NUMPY", "0.0.0"):
+                with self.assertRaises(SystemExit) as cm:
+                    E.main(argv)
+                self.assertIn("numpy", str(cm.exception))
+            with mock.patch.object(E, "verify_frozen_files", side_effect=E.FrozenFileError("x")):
+                with self.assertRaises(SystemExit) as cm:
+                    E.main(argv)
+                self.assertIn("frozen file check failed", str(cm.exception))
+            with mock.patch.object(V, "check_v0_pin", side_effect=V.PinError("x")):
+                with self.assertRaises(V.PinError):
+                    E.main(argv)
 
 
 if __name__ == "__main__":

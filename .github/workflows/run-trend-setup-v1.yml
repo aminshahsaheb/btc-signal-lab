@@ -23,14 +23,22 @@ jobs:
           python-version: '3.12'
       - name: Install pinned numpy
         run: python -m pip install numpy==2.5.3
-      - name: Frozen code hashes match CODE_SHA256_V1.txt and the specification
+      - name: Frozen code hashes match the hash files and the specification
         run: |
-          cd research/trend-setup && sha256sum -c CODE_SHA256_V1.txt && cd ../..
+          cd research/trend-setup && sha256sum -c CODE_SHA256_V1.txt && sha256sum -c CODE_SHA256_EVAL.txt && cd ../..
           for h in $(cut -d' ' -f1 research/trend-setup/CODE_SHA256_V1.txt); do grep -q "$h" specs/trend-setup/SETUP_TREND_v1.md; done
       - name: Synthetic tests must pass first
-        run: python -I -B research/trend-setup/test_trendsetup_v1.py
-      - name: v1 signal table for the last closed daily bar
-        run: python -I -B research/trend-setup/trendsetup_v1.py table --equity 10000 --out trendsetup_v1_out
+        run: |
+          python -I -B research/trend-setup/test_trendsetup_v1.py
+          python -I -B research/trend-setup/test_evaluate_trend_steps.py
+      - name: v1 signal table for the last closed daily bar (with E0 if it has been published, otherwise a labelled preview)
+        run: |
+          E0_ARG=""
+          if [ -f specs/trend-setup/E0.txt ]; then
+            grep -Eq '^E0=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' specs/trend-setup/E0.txt
+            E0_ARG="--e0 $(grep '^E0=' specs/trend-setup/E0.txt | cut -d= -f2)"
+          fi
+          python -I -B research/trend-setup/trendsetup_v1.py table --equity 10000 --out trendsetup_v1_out $E0_ARG
       - name: v1 paper track since E0 (only if E0 has been published)
         run: |
           if [ -f specs/trend-setup/E0.txt ]; then
@@ -46,7 +54,7 @@ jobs:
       - name: Evaluator rehearsal on a PAST window (plumbing check on real data; not a result, not confirmatory)
         run: |
           python -I -B research/trend-setup/evaluate_trend_steps.py step3 --e0-file research/trend-setup/REHEARSAL_E0.txt --out eval_rehearsal_out --label "REHEARSAL on a past window (E0 2023-06-01): plumbing check of the evaluator, not a result, not evidence, not used for any decision."
-          python -I -B research/trend-setup/evaluate_trend_steps.py step2 --e0-file research/trend-setup/REHEARSAL_E0.txt --window 12 --d-min 0.30 --out eval_rehearsal_out --label "REHEARSAL on a past window (E0 2023-06-01): plumbing check of the evaluator, not a result, not evidence, not used for any decision."
+          python -I -B research/trend-setup/evaluate_trend_steps.py step2 --e0-file research/trend-setup/REHEARSAL_E0.txt --window 12 --d-min-file research/trend-setup/REHEARSAL_D_MIN.txt --out eval_rehearsal_out --label "REHEARSAL on a past window (E0 2023-06-01): plumbing check of the evaluator, not a result, not evidence, not used for any decision."
       - name: Step summary
         if: always()
         run: |

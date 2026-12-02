@@ -4,8 +4,9 @@ Why v1 exists: the independent review of 2026-11-29 (specs/trend-setup/SETUP_TRE
 rule or the manual routine disagree. v0 is NOT edited: its code, hashes, T0 and paper record stay as they are. v1 changes ONLY:
   1. Execution policy A: the target weight of a coin is set when its signal changes and is held until the next signal change (v0 re-scaled it every day by the
      changing volatility, while the manual routine says "trade only when the signal changed").
-  2. Missing-data policy: the set of active coins for a day is fixed at the decision time (the close of the previous bar). A coin that is active at that time and has
-     no price for the return interval earns zero for that interval but stays in the denominator (v0 dropped it from the denominator, using a future price to decide).
+  2. Missing-data policy: the set of active coins for a day is fixed at the decision time (the close of the previous bar). A coin that is stale (no decision bar) is cash and stays in the
+     denominator (v0 dropped it from the denominator, using a future price to decide). An ACTIVE coin whose position has no valid open price for the interval is UNPRICED: the day is not
+     counted (fourth draft; the earlier drafts silently gave it a zero return).
   3. Benchmarks get exact names and a raw equal-weight buy-and-hold series is added.
   4. (second review, 2026-11-30) A calendar gap is an explicit state transition: a coin that comes back after a missing day starts flat and receives a fresh target
      weight (a TRADE row; entry cost charged; the exit cost is charged on the first stale day). The denominator is the number of MEMBER coins (coins that have been ready at least once up to the decision bar); a stale member
@@ -13,12 +14,16 @@ rule or the manual routine disagree. v0 is NOT edited: its code, hashes, T0 and 
   5. (second review, 2026-11-30) E0 is an exact UTC timestamp. A day counts only if the decision that created its weight (the close of the previous bar) is strictly after E0;
      the paper account starts flat and every coin's target is set afresh at the first eligible decision (the held weight of an earlier, pre-E0 decision is never carried in).
   6. (third draft, 2026-12-01) Exchange close time: a daily bar whose close time is not open + one day - 1 ms (an early-closed bar, e.g. Binance maintenance) is dropped and
-     counted instead of being used as a day's close; it becomes a missing day under item 4. The paper track also returns the daily exposure and the number of entries (for the report).
+     counted instead of being used as a day's close; the coin has no signal for that bar and is stale on the next decision (item 4). The paper track also returns the daily exposure and the number of entries (for the report).
+  7. (fourth draft, 2026-12-01, after the third review) (a) The daily table takes the same E0 as the paper track. (b) An early-closed bar keeps its OPEN price for profit and loss (the open is a valid
+     price; only its high, low and close are incomplete): the indicators skip the bar, the open-to-open accounting uses its open. (c) A day is counted only if every position with a positive weight has valid
+     open prices and at least MIN_ACTIVE coins are active; every other day is THIN or UNPRICED, is never skipped silently and is reported, and a Step 2 or Step 3 window that contains one is INCONCLUSIVE.
+     (d) Entries and the initial flat-account cost are tracked from the first eligible decision, counted or not.
 The Donchian states, vol30, the 0.50 cap, the 260-bar warm-up, the universe and the 0.08% per side cost are imported unchanged from trendsetup.py, whose SHA-256 is
 pinned below (a mismatch stops the program).
 
 UNPROVEN. Tests are synthetic and written by the author of this code; there is no independent review of v1 yet.
-Run: python -I -B research/trend-setup/trendsetup_v1.py table [--equity N] [--out DIR] [--asof-ms MS]
+Run: python -I -B research/trend-setup/trendsetup_v1.py table [--equity N] [--out DIR] [--asof-ms MS] [--e0 YYYY-MM-DDTHH:MM:SSZ]
      python -I -B research/trend-setup/trendsetup_v1.py paper --e0 YYYY-MM-DDTHH:MM:SSZ [--end YYYY-MM-DDTHH:MM:SSZ] [--out DIR]
 """
 from __future__ import annotations
@@ -71,8 +76,27 @@ def split_early_close(symbol, rows):
     return keep, dropped
 
 
+def early_close_opens(rows, dropped, kept_times):
+    """Open prices of the early-closed bars: {open time (ms): open price}. The open is the first trade of the day and is a valid price for open-to-open accounting even when the bar was cut short
+    (only its high, low and close are incomplete). An open that is not a finite positive number, a time that is not a UTC day boundary, or a time that is also a kept bar is not used (the return that
+    needs it is then UNPRICED, never zero)."""
+    want = set(dropped)
+    out = {}
+    for r in rows:
+        o = int(r[0])
+        if o not in want or o in kept_times or o % DAY_MS != 0:
+            continue
+        try:
+            px = float(r[1])
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(px) and px > 0:
+            out[o] = px
+    return out
+
+
 def fetch_klines_v1(symbol, http_get=T.default_http_get, start_ms=T.START_MS, end_ms=T.T0_MS, hosts=T.HOSTS, retries=3, sleep=time.sleep):
-    """v0's paging and validation, with the close-time check applied to the raw rows first. The result carries 'early_close_dropped' (list of open times)."""
+    """v0's paging and validation, with the close-time check applied to the raw rows first. The result carries 'early_close_dropped' (list of open times) and 'open_only' ({open time: open price} of those bars, used only for open-to-open accounting)."""
     rows, cur = [], start_ms
     while cur < end_ms:
         page = T._page(symbol, cur, end_ms, http_get, hosts, retries, sleep)
@@ -87,6 +111,7 @@ def fetch_klines_v1(symbol, http_get=T.default_http_get, start_ms=T.START_MS, en
     keep, dropped = split_early_close(symbol, rows)
     d = T.validate_rows(symbol, keep)
     d["early_close_dropped"] = dropped
+    d["open_only"] = early_close_opens(rows, dropped, {int(x) for x in d["t"]})
     return d
 
 
@@ -164,8 +189,9 @@ def coin_calc_v1(d, e0_ms=None):
 # ----------------------------------------------------------------------------- calendar grid and paper track (missing-data policy)
 def grid(datas, e0_ms=None):
     names = sorted(datas)
-    t_min = min(int(datas[s]["t"][0]) for s in names)
-    t_max = max(int(datas[s]["t"][-1]) for s in names)
+    oo = {s: datas[s].get("open_only", {}) for s in names}  # opens of early-closed bars: prices for accounting only, never indicator inputs
+    t_min = min([int(datas[s]["t"][0]) for s in names] + [int(k) for s in names for k in oo[s]])
+    t_max = max([int(datas[s]["t"][-1]) for s in names] + [int(k) for s in names for k in oo[s]])
     Tn = int((t_max - t_min) // DAY_MS) + 1
     O, W, B, R = (np.full((Tn, len(names)), np.nan) for _ in range(4))
     for a, s in enumerate(names):
@@ -173,6 +199,10 @@ def grid(datas, e0_ms=None):
         cc = coin_calc_v1(d, e0_ms)
         idx = ((d["t"] - t_min) // DAY_MS).astype(int)
         O[idx, a] = d["o"]
+        for tm, px in oo[s].items():
+            k = int((int(tm) - t_min) // DAY_MS)
+            if np.isnan(O[k, a]):
+                O[k, a] = px
         W[idx, a] = cc["wh"]
         B[idx, a] = np.where(cc["ready"], cc["scale"], 0.0)
         R[idx, a] = np.where(cc["ready"], 1.0, 0.0)
@@ -193,12 +223,16 @@ def _ffill(col):
 
 def paper_track(datas, e0_ms, end_ms=None, c_side=T.C_SIDE, start_flat=True):
     """Daily portfolio returns, open j to open j+1, weights decided at the close of bar j-1 (decision time t[j]).
-    A day counts only if E0 < t[j] (the decision is strictly after E0) and, when end_ms is given, t[j] < end_ms (the end is exclusive).
+    A day belongs to the window only if E0 < t[j] (the decision is strictly after E0) and, when end_ms is given, t[j] < end_ms (the end is exclusive); these are the calendar days.
     R = the rule under policy A. Rb = always-long, volatility-scaled comparator (weight = scale every day, same coins and costs).
-    Rh = raw equal-weight buy-and-hold of the coins active at the first counted decision, no rebalancing, entry cost paid once.
+    Rh = raw equal-weight buy-and-hold of the coins active at the first eligible decision, no rebalancing, entry cost paid once.
     Active set of day j = coins whose previous bar was ready (known at the decision time). Denominator = number of MEMBER coins at the decision time (ready at least once up to bar j-1):
-    a member without an active bar (stale) is cash, earns zero and stays in the denominator; a missing price for an active coin gives a zero return. A coin entering or leaving the active set
-    is charged the cost of the weight change (entry on return, exit on the first stale day). Rh marks a coin whose open is missing at its last observed open (a delisting to a price near zero is not modelled)."""
+    a member without an active bar (stale) is cash, earns zero and stays in the denominator. A coin entering or leaving the active set is charged the cost of the weight change (entry on return,
+    exit on the first stale day). Rh marks a coin whose open is missing at its last observed open (a delisting to a price near zero is not modelled).
+    A calendar day is COUNTED (its return is finite) only if (a) at least MIN_ACTIVE coins are active and there is a member (otherwise the day is THIN) and (b) every coin with a positive held
+    weight has valid opens at j and j+1 (otherwise the day is UNPRICED for that series). An uncounted day is never given a zero return and never skipped from the books: positions, costs and entries
+    are tracked on every calendar day, and the arrays 'thin', 'unpriced' (rule) and 'unpriced_comp1' (comparator 1) say which days were not counted and why.
+    The account starts flat at the first ELIGIBLE decision ('first'), counted or not."""
     G = grid(datas, e0_ms)
     O, W, B, ready, member, t = G["O"], G["W"], G["B"], G["ready"], G["member"], G["t"]
     Tn = len(t)
@@ -210,7 +244,8 @@ def paper_track(datas, e0_ms, end_ms=None, c_side=T.C_SIDE, start_flat=True):
 
     R, Rb, Rh = (np.full(Tn, np.nan) for _ in range(3))
     E, Eb = np.full(Tn, np.nan), np.full(Tn, np.nan)  # invested fraction of equity per counted day (sum of the held slice weights / members)
-    entries = 0  # rule only: a coin going from flat to a positive weight on a counted day (the first counted day starts flat, so the initial positions count)
+    thin, unp, unp_b = (np.zeros(Tn, dtype=bool) for _ in range(3))
+    entries = 0  # rule only: a coin going from flat to a positive weight on any eligible day, counted or not (the first eligible day starts flat, so the initial positions count)
     first = None
     calendar = 0
     for j in range(2, Tn - 1):
@@ -219,25 +254,30 @@ def paper_track(datas, e0_ms, end_ms=None, c_side=T.C_SIDE, start_flat=True):
         if end_ms is not None and t[j] >= end_ms:
             break
         calendar += 1
-        if int(act_all[j - 1].sum()) < T.MIN_ACTIVE:
-            continue
         if first is None:
             first = j
         nm = int((member[j - 1] == 1.0).sum())
-        ro = np.nan_to_num(O[j + 1] / O[j] - 1.0)  # missing open on either side: zero return for the interval
-        for M, out, ex in ((Wf, R, E), (Bf, Rb, Eb)):
+        is_thin = nm == 0 or int(act_all[j - 1].sum()) < T.MIN_ACTIVE
+        thin[j] = is_thin
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ro = O[j + 1] / O[j] - 1.0  # NaN where either open is missing
+        for M, out, ex, flag in ((Wf, R, E, unp), (Bf, Rb, Eb, unp_b)):
             w1 = eff(M, j)
             w2 = np.zeros_like(w1) if (start_flat and j == first) else eff(M, j - 1)
-            out[j] = float((w1 * ro - c_side * np.abs(w1 - w2)).sum() / nm)
-            ex[j] = float(w1.sum() / nm)
             if M is Wf:
                 entries += int(((w1 > EPS) & (w2 <= EPS)).sum())
+            held = w1 > EPS
+            flag[j] = bool((held & ~np.isfinite(ro)).any())
+            if is_thin or flag[j]:
+                continue
+            out[j] = float((np.where(held, w1 * ro, 0.0) - c_side * np.abs(w1 - w2)).sum() / nm)
+            ex[j] = float(w1.sum() / nm)
     if first is not None:
         hold_set = act_all[first - 1]
         k = int(hold_set.sum())
         Of = np.column_stack([_ffill(O[:, a]) for a in range(O.shape[1])])
         for j in range(first, Tn - 1):
-            if end_ms is not None and t[j] >= end_ms:
+            if k == 0 or (end_ms is not None and t[j] >= end_ms):
                 break
             base = Of[first]
             with np.errstate(divide="ignore", invalid="ignore"):
@@ -247,18 +287,20 @@ def paper_track(datas, e0_ms, end_ms=None, c_side=T.C_SIDE, start_flat=True):
             if j == first and start_flat:
                 r = (1.0 + r) * (1.0 - c_side) - 1.0
             Rh[j] = r
-    return dict(t=t, R=R, Rb=Rb, Rh=Rh, E=E, Eb=Eb, entries=entries, first=first, calendar_days=calendar, counted_days=int(np.isfinite(R).sum()))
+    return dict(t=t, R=R, Rb=Rb, Rh=Rh, E=E, Eb=Eb, entries=entries, first=first, calendar_days=calendar, counted_days=int(np.isfinite(R).sum()),
+                thin=thin, unpriced=unp, unpriced_comp1=unp_b, thin_days=int(thin.sum()), unpriced_days=int(unp.sum()), unpriced_days_comp1=int(unp_b.sum()))
 
 
 # ----------------------------------------------------------------------------- today's table
-def table_rows(datas, asof_ms):
+def table_rows(datas, asof_ms, e0_ms=None):
     """Rows for the last CLOSED bar. 'action' is TRADE when the signal changed (or the coin just became ready, or it came back after a missing day), else HOLD: keep the weight set at the last change.
+    With e0_ms the first bar whose decision time is strictly after E0 is a TRADE with a fresh target for every ready coin (the same rule as the paper track); without it the table is a preview.
     Returns (rows, n_active). Each row carries n_members: the fixed slice denominator (coins ready at least once); a stale member is FLAT and its slice is cash."""
     last_t = asof_ms - DAY_MS
     rows = []
     for s in sorted(datas):
         d = datas[s]
-        cc = coin_calc_v1(d)
+        cc = coin_calc_v1(d, e0_ms)
         fresh = int(d["t"][-1]) == last_t
         i = len(d["c"]) - 1
         ok = bool(fresh and cc["ready"][i] and np.isfinite(cc["vol"][i]))
@@ -273,11 +315,18 @@ def table_rows(datas, asof_ms):
     return rows, n
 
 
-def render_table(rows, n, asof_ms, equity, notes, code_sha):
+def render_table(rows, n, asof_ms, equity, notes, code_sha, e0_ms=None):
     day = time.strftime("%Y-%m-%d", time.gmtime((asof_ms - DAY_MS) / 1000))
     tot = sum(r["w_eq"] for r in rows)
+    if e0_ms is None:
+        mode = "**PREVIEW: no E0 was given, so this is NOT the registered execution table. A coin that kept its signal is shown as HOLD with the weight it had before any E0.**"
+    elif asof_ms <= e0_ms:
+        mode = f"**PREVIEW: E0 = {iso(e0_ms)} and the decision of this table (t = {iso(asof_ms)}) is not strictly after E0, so it is not part of the registered record.**"
+    else:
+        mode = (f"Registered execution table: E0 = {iso(e0_ms)}. The first decision strictly after E0 sets a fresh target for every ready coin (action TRADE), whatever its signal did before; "
+                "from the next decision on, policy A applies.")
     L = [f"# Trend Setup v1: signal table for the daily bar closed {day} UTC ({VERSION})", "",
-         "**UNPROVEN: attention and record-keeping only. Not a recommendation. Nothing here is validated; tests are synthetic and by the same author.**", "",
+         "**UNPROVEN: attention and record-keeping only. Not a recommendation. Nothing here is validated; tests are synthetic and by the same author.**", "", mode, "",
          f"v1 code sha256: `{code_sha}`  (v0 primitives pinned: `{V0_SHA256}`)",
          f"Active coins: {n} of {len(rows)} (slice denominator M = {rows[0]['n_members'] if rows else 0}: a stale coin is cash, its slice is not redistributed). Sum of target weights: {tot * 100:.1f}% of equity (rest in cash). Equity used for the notional column: {equity:,.0f}.", "",
          "| coin | close | states (N=10,20,30,55,100) | signal | prev signal | vol30 (ann.) | scale today | target weight in own slice | % of equity (slice 1/M) | notional | action |",
@@ -307,6 +356,9 @@ def render_paper(res, e0_ms, code_sha, notes, end_ms=None):
          "**UNPROVEN. Descriptive record under fixed cost assumptions (0.08% per side); it contains no measured KCEX fills. No performance statement is made before 90 counted days, and none counts as proof at any length.**", "",
          f"v1 code sha256: `{code_sha}`  (v0 primitives pinned: `{V0_SHA256}`)", "",
          f"- counted days: {s['days']} of {res['calendar_days']} calendar days in the window (coverage {'n/a' if not np.isfinite(cov) else f'{cov * 100:.1f}%'}; fewer than 90 counted days: Sharpe not interpreted)",
+         f"- uncounted days: thin (fewer than {T.MIN_ACTIVE} active coins) {res.get('thin_days', 0)}, unpriced rule {res.get('unpriced_days', 0)}, unpriced comparator 1 {res.get('unpriced_days_comp1', 0)}; "
+         "a Step 2 or Step 3 window with any uncounted day is INCONCLUSIVE (preregistration section 2)",
+         f"- entries (a coin going from flat to long, every eligible day): {res.get('entries', 'n/a')}",
          f"- rule (policy A): cumulative return {f(s['cum'])}, max drawdown {f(s['maxdd'])} (positive fraction of the peak), Sharpe {f(s['sharpe'])}",
          f"- comparator 1, always-long volatility-scaled (same coins, same scaling every day, same costs): cumulative {f(a['cum'])}, max drawdown {f(a['maxdd'])}, Sharpe {f(a['sharpe'])}",
          f"- comparator 2, raw equal-weight buy-and-hold (no rebalancing, no scaling, entry cost once): cumulative {f(h['cum'])}, max drawdown {f(h['maxdd'])}, Sharpe {f(h['sharpe'])}", "",
@@ -340,10 +392,11 @@ def main(argv):
     equity = float(opts.get("--equity", 10000))
     sha = code_sha256()
     if cmd == "table":
+        e0 = parse_ts(opts["--e0"]) if "--e0" in opts else None
         datas, notes = load_universe_v1(asof_ms)
-        rows, n = table_rows(datas, asof_ms)
-        txt = render_table(rows, n, asof_ms, equity, notes, sha)
-        (outdir / "table_v1.json").write_text(json.dumps(dict(asof_ms=asof_ms, rows=rows, n_active=n, code_sha256=sha), indent=1), encoding="utf-8")
+        rows, n = table_rows(datas, asof_ms, e0)
+        txt = render_table(rows, n, asof_ms, equity, notes, sha, e0_ms=e0)
+        (outdir / "table_v1.json").write_text(json.dumps(dict(asof_ms=asof_ms, e0_ms=e0, rows=rows, n_active=n, code_sha256=sha), indent=1), encoding="utf-8")
         (outdir / "table_v1.md").write_text(txt, encoding="utf-8")
     elif cmd == "paper":
         if "--e0" not in opts:

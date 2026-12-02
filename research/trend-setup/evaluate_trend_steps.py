@@ -1,14 +1,20 @@
 """Evaluation of the preregistered Steps 2 and 3 for Trend Setup v1 (specs/trend-setup/PREREG_TREND_STEPS_v1.md, sections 2 to 4).
 
-This file fixes the analysis BEFORE E0 so that it cannot be chosen after the data. It contains no tunable choice: the coverage threshold, the ratio threshold, the bootstrap
-(calendar-indexed circular blocks of 30 days, 10,000 resamples, numpy.random.default_rng(20261201), percentiles 5 and 95) and the verdict order are constants copied from the
-preregistration. D_min is an input (--d-min) and must equal the number written in the preregistration. The rule itself is not in this file: it comes from trendsetup_v1.paper_track.
+This file fixes the analysis BEFORE E0 so that it cannot be chosen after the data. It contains no tunable choice: the coverage rule (every calendar day of the window must be counted, 100%), the
+ratio threshold, the bootstrap (calendar-indexed circular blocks of 30 days, 10,000 resamples, numpy.random.default_rng(20261201), percentiles 5 and 95, numpy 2.5.3 enforced at run time) and
+the verdict order are constants copied from the preregistration. D_min is read from a committed file (--d-min-file, one line D_MIN=0.30), never typed on a command line. The rule itself is not
+in this file: it comes from trendsetup_v1.paper_track.
+
+OFFICIAL RUN. Every evaluation first checks, and stops on any mismatch: the numpy version; the v0 primitive pin; the sha256 of trendsetup_v1.py and of this file against CODE_SHA256_V1.txt and
+CODE_SHA256_EVAL.txt; the E0 file (exactly four lines, ends equal to the preregistered month rule). The official inputs are specs/trend-setup/E0.txt and specs/trend-setup/D_MIN.txt; a run on any
+other file (a rehearsal on a past window) is refused unless it carries --label, and the report then starts with that label. The official run is the GitHub workflow run-trend-eval.yml.
 
 UNPROVEN. Tests are synthetic and by the author of this code; no independent review yet.
-Run: python -I -B research/trend-setup/evaluate_trend_steps.py step2 --e0-file specs/trend-setup/E0.txt --window 12|24 --d-min 0.30 [--out DIR] [--label TEXT]
+Run: python -I -B research/trend-setup/evaluate_trend_steps.py step2 --e0-file specs/trend-setup/E0.txt --window 12|24 --d-min-file specs/trend-setup/D_MIN.txt [--out DIR] [--label TEXT]
      python -I -B research/trend-setup/evaluate_trend_steps.py step3 --e0-file specs/trend-setup/E0.txt [--out DIR] [--label TEXT]
---label puts a banner at the top of the report (used to mark a rehearsal on a PAST window, which is a plumbing check and never a result).
 A window is evaluated only when it is complete (the grid reaches the exclusive end) and the day after the end has closed; otherwise the status is WINDOW_NOT_COMPLETE.
+A calendar day is COUNTED only if the rule, comparator 1 and comparator 2 all have a finite return that day. A day that is thin (fewer than MIN_ACTIVE active coins) or unpriced (a held position
+without a valid open price) is never zero and never dropped: any uncounted day makes the window INCONCLUSIVE.
 """
 from __future__ import annotations
 
@@ -27,7 +33,8 @@ import trendsetup as T  # noqa: E402
 import trendsetup_v1 as V  # noqa: E402
 
 VERSION = "evaluate-trend-steps-v1"
-COVERAGE_MIN = 0.95
+COVERAGE_MIN = 1.0  # every calendar day of the window must be counted (fourth draft; the earlier drafts allowed 95%)
+REQUIRED_NUMPY = "2.5.3"
 RATIO_MAX = 0.6
 N_BOOT = 10_000
 BLOCK = 30
@@ -38,6 +45,61 @@ DAY_MS = T.DAY_MS
 
 class E0FileError(ValueError):
     pass
+
+
+class FrozenFileError(RuntimeError):
+    pass
+
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+OFFICIAL_E0 = REPO / "specs" / "trend-setup" / "E0.txt"
+OFFICIAL_D_MIN = REPO / "specs" / "trend-setup" / "D_MIN.txt"
+
+
+def require_numpy(version: str | None = None) -> None:
+    """The bootstrap stream of numpy.random.default_rng is guaranteed only for one numpy version; any other version stops the evaluation."""
+    v = np.__version__ if version is None else version
+    if v != REQUIRED_NUMPY:
+        raise SystemExit(f"numpy {REQUIRED_NUMPY} is required (found {v}): the preregistered bootstrap is defined for that version only")
+
+
+def read_hash_file(path: Path) -> dict:
+    out = {}
+    for ln in path.read_text(encoding="utf-8").splitlines():
+        if ln.strip():
+            h, name = ln.split(None, 1)
+            out[name.strip()] = h.strip()
+    return out
+
+
+def verify_frozen_files(here: Path = HERE) -> dict:
+    """sha256 of trendsetup_v1.py and of this file must equal the committed hash files; the v0 primitives must equal the pin. Returns {file: sha256}; raises FrozenFileError on any mismatch or any missing line."""
+    got = {}
+    pairs = (("CODE_SHA256_V1.txt", "trendsetup.py"), ("CODE_SHA256_V1.txt", "trendsetup_v1.py"), ("CODE_SHA256_EVAL.txt", "evaluate_trend_steps.py"))
+    for hf, name in pairs:
+        want = read_hash_file(here / hf).get(name)
+        have = hashlib.sha256((here / name).read_bytes()).hexdigest()
+        if want is None:
+            raise FrozenFileError(f"{hf} has no line for {name}")
+        if have != want:
+            raise FrozenFileError(f"{name} does not match {hf}: file {have}, committed {want}")
+        got[name] = have
+    if got["trendsetup.py"] != V.V0_SHA256:
+        raise FrozenFileError("trendsetup.py does not match the pin inside trendsetup_v1.py")
+    return got
+
+
+def parse_d_min_file(text: str) -> float:
+    """Exactly one non-empty line D_MIN=<decimal fraction with 1 to 4 digits>, strictly between 0 and 1."""
+    import re
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(lines) != 1:
+        raise E0FileError(f"D_MIN file must have exactly one non-empty line, found {len(lines)}")
+    m = re.fullmatch(r"D_MIN=(0\.\d{1,4})", lines[0].strip())
+    if not m or not (0.0 < float(m.group(1)) < 1.0):
+        raise E0FileError(f"bad D_MIN line {lines[0]!r} (expected D_MIN=0.30 style, a fraction strictly between 0 and 1)")
+    return float(m.group(1))
 
 
 # ----------------------------------------------------------------------------- E0.txt
@@ -98,7 +160,8 @@ def _iso(ms: int) -> str:
 
 # ----------------------------------------------------------------------------- window
 def window(res: dict, e0_ms: int, end_ms: int) -> dict:
-    """Calendar-indexed view of a paper_track result: days j with E0 < t[j] < END and an open at j+1 (positions 2 .. Tn-2 of the grid). 'complete' = the grid reaches the exclusive end."""
+    """Calendar-indexed view of a paper_track result: days j with E0 < t[j] < END and an open at j+1 (positions 2 .. Tn-2 of the grid). 'complete' = the grid reaches the exclusive end.
+    A day is counted only if R, Rb and Rh are all finite; D = R - Rb on counted days only. Every day without a finite R (or Rb) must be explained by a thin or unpriced flag of paper_track."""
     t = np.asarray(res["t"])
     n = len(t)
     idx = np.arange(n)
@@ -108,9 +171,16 @@ def window(res: dict, e0_ms: int, end_ms: int) -> dict:
         raise ValueError(f"calendar days disagree: window {L}, paper_track {res['calendar_days']} (paper_track must be run with the same e0 and end)")
     R, Rb, Rh = (np.asarray(res[k])[cal] for k in ("R", "Rb", "Rh"))
     E, Eb = np.asarray(res["E"])[cal], np.asarray(res["Eb"])[cal]
-    counted = np.isfinite(R)
-    return dict(L=L, complete=bool(n > 0 and t[-1] >= end_ms), counted=counted, n_counted=int(counted.sum()), R=R, Rb=Rb, Rh=Rh, E=E, Eb=Eb,
-                D=np.where(counted & np.isfinite(Rb), R - Rb, np.nan), entries=int(res["entries"]))
+    thin, unp, unp_b = (np.asarray(res[k], dtype=bool)[cal] for k in ("thin", "unpriced", "unpriced_comp1"))
+    fR, fRb, fRh = np.isfinite(R), np.isfinite(Rb), np.isfinite(Rh)
+    if int((~fR & ~(thin | unp)).sum()) or int((~fRb & ~(thin | unp_b)).sum()):
+        raise ValueError("a calendar day has no return and no thin or unpriced flag: the paper track lost a day")
+    counted = fR & fRb & fRh
+    D = np.where(counted, R - Rb, np.nan)
+    if not np.array_equal(np.isfinite(D), counted):
+        raise ValueError("D, R and Rb do not share one counted mask")
+    return dict(L=L, complete=bool(n > 0 and t[-1] >= end_ms), counted=counted, n_counted=int(counted.sum()), R=R, Rb=Rb, Rh=Rh, E=E, Eb=Eb, D=D, entries=int(res["entries"]),
+                thin_days=int(thin.sum()), unpriced_days=int(unp.sum()), unpriced_days_comp1=int(unp_b.sum()), comparator2_missing_days=int((~fRh).sum()))
 
 
 def _series_stats(x: np.ndarray) -> dict:
@@ -120,7 +190,13 @@ def _series_stats(x: np.ndarray) -> dict:
 
 def _common(w: dict, step: int) -> dict:
     cov = w["n_counted"] / w["L"] if w["L"] else float("nan")
-    return dict(step=step, calendar_days=w["L"], counted_days=w["n_counted"], coverage=cov, window_complete=w["complete"], coverage_min=COVERAGE_MIN)
+    return dict(step=step, calendar_days=w["L"], counted_days=w["n_counted"], coverage=cov, window_complete=w["complete"], coverage_min=COVERAGE_MIN,
+                uncounted_days=w["L"] - w["n_counted"], thin_days=w["thin_days"], unpriced_days_rule=w["unpriced_days"], unpriced_days_comp1=w["unpriced_days_comp1"],
+                comparator2_missing_days=w["comparator2_missing_days"])
+
+
+def _full_coverage(w: dict) -> bool:
+    return w["L"] > 0 and w["n_counted"] == w["L"]
 
 
 def _report_numbers(w: dict) -> dict:
@@ -134,7 +210,7 @@ def _report_numbers(w: dict) -> dict:
 
 # ----------------------------------------------------------------------------- Step 2 (risk claim)
 def evaluate_step2(res: dict, e0_ms: int, end_ms: int, d_min: float, final: bool) -> dict:
-    """PASS if MDD_rule / MDD_hold < RATIO_MAX when MDD_hold >= d_min; NOT PROVEN otherwise. Coverage below COVERAGE_MIN, or MDD_hold < d_min at the final (24-month) evaluation, is INCONCLUSIVE.
+    """PASS if MDD_rule / MDD_hold < RATIO_MAX when MDD_hold >= d_min; NOT PROVEN otherwise. Any uncounted day (coverage below 100%), or MDD_hold < d_min at the final (24-month) evaluation, is INCONCLUSIVE.
     MDD_hold < d_min at the first (12-month) evaluation is INCONCLUSIVE with extend = True (the window continues once, to 24 months). A coverage failure never extends the window."""
     if not (0.0 < d_min < 1.0):
         raise ValueError("D_min must be a fraction strictly between 0 and 1")
@@ -144,7 +220,7 @@ def evaluate_step2(res: dict, e0_ms: int, end_ms: int, d_min: float, final: bool
     if not w["complete"]:
         out.update(status="WINDOW_NOT_COMPLETE", reason="the data does not reach the exclusive end of the window")
         return out
-    if w["L"] == 0 or out["coverage"] < COVERAGE_MIN:
+    if not _full_coverage(w):
         out.update(status="INCONCLUSIVE", reason="coverage")
         return out
     nums = _report_numbers(w)
@@ -163,7 +239,8 @@ def evaluate_step2(res: dict, e0_ms: int, end_ms: int, d_min: float, final: bool
 def bootstrap_means(D: np.ndarray, R: np.ndarray, n_boot: int = N_BOOT, block: int = BLOCK, seed: int = SEED, chunk: int = 250):
     """Calendar-indexed circular block bootstrap, paired. D and R have one entry per calendar day of the window (NaN = uncounted day, which keeps its position).
     m = ceil(L / block); starts = default_rng(seed).integers(0, L, size=(n_boot, m)); resample r = positions (starts[r, b] + i) mod L for i < block, blocks concatenated and cut to L.
-    The statistic is the mean over the counted days among the resampled positions (uncounted positions are skipped, not zero). Returns the two arrays of resampled means."""
+    The statistic is the mean over the counted days among the resampled positions (uncounted positions are skipped, not zero; an evaluation requires 100% coverage, so no position is uncounted there
+    and the skip rule only keeps the function total). Returns the two arrays of resampled means."""
     D, R = np.asarray(D, float), np.asarray(R, float)
     L = len(D)
     if L == 0 or len(R) != L:
@@ -185,14 +262,14 @@ def bootstrap_means(D: np.ndarray, R: np.ndarray, n_boot: int = N_BOOT, block: i
 
 
 def evaluate_step3(res: dict, e0_ms: int, end_ms: int, n_boot: int = N_BOOT, block: int = BLOCK, seed: int = SEED) -> dict:
-    """Verdict order: coverage below COVERAGE_MIN is INCONCLUSIVE; else FAIL if the upper bound of mean(D) is < 0; else PASS only if the lower bounds of mean(D) and of mean(R) are both > 0; else NOT PROVEN."""
+    """Verdict order: any uncounted day (coverage below 100%) is INCONCLUSIVE; else FAIL if the upper bound of mean(D) is < 0; else PASS only if the lower bounds of mean(D) and of mean(R) are both > 0; else NOT PROVEN."""
     w = window(res, e0_ms, end_ms)
     out = _common(w, 3)
     out.update(bootstrap=dict(block_days=block, resamples=n_boot, seed=seed, percentiles=[LOWER_PCT, UPPER_PCT], numpy=np.__version__))
     if not w["complete"]:
         out.update(status="WINDOW_NOT_COMPLETE", reason="the data does not reach the exclusive end of the window")
         return out
-    if w["L"] == 0 or out["coverage"] < COVERAGE_MIN:
+    if not _full_coverage(w):
         out.update(status="INCONCLUSIVE", reason="coverage")
         return out
     out.update(_report_numbers(w))
@@ -217,13 +294,15 @@ def code_sha256() -> str:
     return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 
-def render(out: dict, e0_ms: int, end_ms: int, notes: list, sha: str, v1_sha: str, label: str = "") -> str:
+def render(out: dict, e0_ms: int, end_ms: int, notes: list, sha: str, v1_sha: str, label: str = "", official: bool = False) -> str:
     f = lambda x, p=3: "n/a" if x is None or (isinstance(x, float) and not math.isfinite(x)) else f"{x:+.{p}f}"
     L = ([f"**{label}**", ""] if label else []) + [f"# Trend Setup v1: preregistered Step {out['step']} evaluation ({VERSION})", "",
          "**UNPROVEN. Paper record under fixed cost assumptions (0.08% per side); no measured KCEX fills. The verdict below is the preregistered one and nothing more.**", "",
-         f"evaluator sha256: `{sha}`; trendsetup_v1 sha256: `{v1_sha}`; v0 primitives pinned: `{V.V0_SHA256}`", "",
+         f"evaluator sha256: `{sha}`; trendsetup_v1 sha256: `{v1_sha}`; v0 primitives pinned: `{V.V0_SHA256}`; numpy {np.__version__} (required {REQUIRED_NUMPY}); official run: {official}", "",
          f"- window: E0 = {_iso(e0_ms)}, end (exclusive) = {_iso(end_ms)}",
-         f"- counted days {out['counted_days']} of {out['calendar_days']} calendar days (coverage {out['coverage'] * 100:.1f}%, minimum {COVERAGE_MIN * 100:.0f}%)",
+         f"- counted days {out['counted_days']} of {out['calendar_days']} calendar days (coverage {out['coverage'] * 100:.1f}%; every calendar day must be counted)",
+         f"- uncounted days {out['uncounted_days']}: thin (fewer than {T.MIN_ACTIVE} active coins) {out['thin_days']}, unpriced for the rule {out['unpriced_days_rule']}, unpriced for comparator 1 {out['unpriced_days_comp1']}, "
+         f"comparator 2 without a return {out['comparator2_missing_days']} (a day can be in several groups)",
          f"- **status: {out['status']}**" + (f" ({out['reason']})" if out.get("reason") else "")]
     if out["step"] == 2:
         L.append(f"- D_min = {out['d_min']:.4f}; final evaluation: {out['final']}; window continues to 24 months: {out['extend']}")
@@ -240,7 +319,8 @@ def render(out: dict, e0_ms: int, end_ms: int, notes: list, sha: str, v1_sha: st
         L += ["", "| series | cumulative return | max drawdown (positive fraction) |", "|---|---|---|",
               f"| rule (policy A) | {f(r['cum'])} | {r['maxdd']:.4f} |", f"| comparator 1 (always-long, vol-scaled) | {f(a['cum'])} | {a['maxdd']:.4f} |",
               f"| comparator 2 (raw equal-weight buy-and-hold) | {f(h['cum'])} | {h['maxdd']:.4f} |", "",
-              f"average exposure: rule {out['avg_exposure_rule']:.3f}, comparator 1 {out['avg_exposure_comparator1']:.3f}; entries (a coin going from flat to long) in the window: {out['entries_rule']}"]
+              f"average exposure: rule {out['avg_exposure_rule']:.3f}, comparator 1 {out['avg_exposure_comparator1']:.3f}; entries (a coin going from flat to long, every eligible day of the window) {out['entries_rule']}. "
+              "Entries are a count of events, not independent observations: they are reported for context and enter no test."]
     L += ["", "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(data, first 16) |", "|---|---|---|---|---|---|---|"]
     for x in notes:
         L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('early_close_dropped', '')} | {x.get('last', x.get('reason', ''))} | {x.get('sha256', '')} |")
@@ -257,17 +337,42 @@ def _jsonable(o):
     return o
 
 
+ALLOWED_OPTS = {"step2": {"--e0-file", "--window", "--d-min-file", "--out", "--label"}, "step3": {"--e0-file", "--out", "--label"}}
+
+
 def main(argv):
+    require_numpy()
     V.check_v0_pin()
     cmd = argv[1] if len(argv) > 1 else ""
-    opts = dict(zip(argv[2::2], argv[3::2]))
-    if cmd not in ("step2", "step3") or "--e0-file" not in opts:
-        raise SystemExit("usage: evaluate_trend_steps.py step2|step3 --e0-file FILE [--window 12|24] [--d-min X] [--out DIR] [--label TEXT]")
-    e0f = parse_e0_file(Path(opts["--e0-file"]).read_text(encoding="utf-8"))
+    if cmd not in ALLOWED_OPTS:
+        raise SystemExit("usage: evaluate_trend_steps.py step2|step3 --e0-file FILE [--window 12|24 --d-min-file FILE] [--out DIR] [--label TEXT]")
+    if len(argv) % 2:
+        raise SystemExit("every option needs a value")
+    keys = argv[2::2]
+    if len(set(keys)) != len(keys) or not set(keys) <= ALLOWED_OPTS[cmd]:
+        raise SystemExit(f"{cmd} accepts only {sorted(ALLOWED_OPTS[cmd])}, each once")
+    opts = dict(zip(keys, argv[3::2]))
+    if "--e0-file" not in opts:
+        raise SystemExit("--e0-file is required")
+    try:
+        frozen = verify_frozen_files()
+    except FrozenFileError as e:
+        raise SystemExit(f"frozen file check failed: {e}")
+    e0_path = Path(opts["--e0-file"]).resolve()
+    d_path = Path(opts["--d-min-file"]).resolve() if "--d-min-file" in opts else None
+    official = e0_path == OFFICIAL_E0 and (cmd == "step3" or d_path == OFFICIAL_D_MIN)
+    label = opts.get("--label", "")
+    if not official and not label.strip():
+        raise SystemExit("a run on any file other than specs/trend-setup/E0.txt and D_MIN.txt is a rehearsal and must carry --label TEXT")
+    try:
+        e0f = parse_e0_file(e0_path.read_text(encoding="utf-8"))
+        d_min = parse_d_min_file(d_path.read_text(encoding="utf-8")) if cmd == "step2" and d_path is not None else None
+    except (E0FileError, OSError) as e:
+        raise SystemExit(f"input file check failed: {e}")
     e0 = e0f["E0"]
     if cmd == "step2":
-        if opts.get("--window") not in ("12", "24") or "--d-min" not in opts:
-            raise SystemExit("step2 needs --window 12|24 and --d-min X (the number written in the preregistration)")
+        if opts.get("--window") not in ("12", "24") or d_min is None:
+            raise SystemExit("step2 needs --window 12|24 and --d-min-file FILE (one line D_MIN=0.30 as written in the preregistration)")
         end = e0f["STEP2_END_12M"] if opts["--window"] == "12" else e0f["STEP2_END_24M"]
     else:
         end = e0f["STEP3_END"]
@@ -277,12 +382,13 @@ def main(argv):
     datas, notes = V.load_universe_v1(end + DAY_MS)
     res = V.paper_track(datas, e0, end_ms=end)
     if cmd == "step2":
-        out = evaluate_step2(res, e0, end, float(opts["--d-min"]), final=(opts["--window"] == "24"))
+        out = evaluate_step2(res, e0, end, d_min, final=(opts["--window"] == "24"))
     else:
         out = evaluate_step3(res, e0, end)
+    out["official"], out["frozen_sha256"] = official, frozen
     outdir = Path(opts.get("--out", "evaluate_trend_out"))
     outdir.mkdir(parents=True, exist_ok=True)
-    txt = render(out, e0, end, notes, code_sha256(), V.code_sha256(), label=opts.get("--label", ""))
+    txt = render(out, e0, end, notes, frozen["evaluate_trend_steps.py"], frozen["trendsetup_v1.py"], label=label, official=official)
     (outdir / f"eval_{cmd}.md").write_text(txt, encoding="utf-8")
     (outdir / f"eval_{cmd}.json").write_text(json.dumps(_jsonable(out), indent=1), encoding="utf-8")
     print(txt)
