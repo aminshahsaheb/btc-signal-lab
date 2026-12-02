@@ -2,3 +2,4 @@ Trend Setup v1 snapshot requests. Touch this file to run .github/workflows/run-t
 requested: 2026-11-30 (first v1 table, same frozen v1 code; a snapshot, not evidence).
 requested: 2026-11-30 (second draft after the second review: gap state, exact E0, fixed denominator; v1 hash f578b1db; a snapshot, not evidence).
 requested: 2026-12-01 (third draft: exchange close-time check, exposure and entries, evaluator rehearsal on a past window; v1 hash a29bd47a; a snapshot and a plumbing check, not evidence).
+requested: 2026-12-02 (fourth draft after the third review: table with E0, unpriced and thin days counted honestly, valid open kept, 100% coverage; v1 hash 91dc1313, evaluator hash c244e08f; a snapshot and a plumbing check on a past window, not evidence).
