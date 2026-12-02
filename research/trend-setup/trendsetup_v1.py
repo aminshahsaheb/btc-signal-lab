@@ -17,8 +17,10 @@ rule or the manual routine disagree. v0 is NOT edited: its code, hashes, T0 and 
      counted instead of being used as a day's close; the coin has no signal for that bar and is stale on the next decision (item 4). The paper track also returns the daily exposure and the number of entries (for the report).
   7. (fourth draft, 2026-12-01, after the third review) (a) The daily table takes the same E0 as the paper track. (b) An early-closed bar keeps its OPEN price for profit and loss (the open is a valid
      price; only its high, low and close are incomplete): the indicators skip the bar, the open-to-open accounting uses its open. (c) A day is counted only if every position with a positive weight has valid
-     open prices and at least MIN_ACTIVE coins are active; every other day is THIN or UNPRICED, is never skipped silently and is reported, and a Step 2 or Step 3 window that contains one is INCONCLUSIVE.
-     (d) Entries and the initial flat-account cost are tracked from the first eligible decision, counted or not.
+     open prices and at least MIN_ACTIVE coins are active; every other day is THIN or UNPRICED, is never given a zero return, is reported, and a Step 2 or Step 3 window that contains one is INCONCLUSIVE.
+     (d) Entries and the initial flat-account start are tracked from the first eligible decision, counted or not (an uncounted day has no return and no cost figure).
+  8. (fifth draft, 2026-12-02, after the fourth review) The data hash shown in the data tables is a v1 hash that also covers the early-closed bars and their retained opens (v0's data_hash ignores them although they
+     now affect returns); v0's function is unchanged. The evaluator, not this file, enforces the full 26-coin universe and the official-run context.
 The Donchian states, vol30, the 0.50 cap, the 260-bar warm-up, the universe and the 0.08% per side cost are imported unchanged from trendsetup.py, whose SHA-256 is
 pinned below (a mismatch stops the program).
 
@@ -95,6 +97,20 @@ def early_close_opens(rows, dropped, kept_times):
     return out
 
 
+def data_hash_v1(d):
+    """Hash of everything that can change a v1 return: v0's data_hash of the validated bars (t, o, h, l, c) plus the early-closed bars (their dropped open times) and the opens retained for accounting.
+    v0's data_hash ignores both although the retained opens now enter the returns; v0's function and records are unchanged."""
+    hh = hashlib.sha256()
+    hh.update(T.data_hash(d).encode())
+    hh.update(b"|early_close_dropped|")
+    for o in sorted(int(x) for x in d.get("early_close_dropped", [])):
+        hh.update(f"{o};".encode())
+    hh.update(b"|open_only|")
+    for o, px in sorted((int(k), float(v)) for k, v in d.get("open_only", {}).items()):
+        hh.update(f"{o}:{px!r};".encode())
+    return hh.hexdigest()
+
+
 def fetch_klines_v1(symbol, http_get=T.default_http_get, start_ms=T.START_MS, end_ms=T.T0_MS, hosts=T.HOSTS, retries=3, sleep=time.sleep):
     """v0's paging and validation, with the close-time check applied to the raw rows first. The result carries 'early_close_dropped' (list of open times) and 'open_only' ({open time: open price} of those bars, used only for open-to-open accounting)."""
     rows, cur = [], start_ms
@@ -129,7 +145,7 @@ def load_universe_v1(end_ms, http_get=T.default_http_get, sleep=time.sleep, symb
             continue
         got[s] = d
         notes.append(dict(symbol=s, status="OK", bars=len(d["c"]), missing_days=d["missing_days"], early_close_dropped=len(d["early_close_dropped"]),
-                          last=time.strftime("%Y-%m-%d", time.gmtime(int(d["t"][-1]) / 1000)), sha256=T.data_hash(d)[:16]))
+                          last=time.strftime("%Y-%m-%d", time.gmtime(int(d["t"][-1]) / 1000)), sha256=data_hash_v1(d)[:16]))
     if len(got) < T.MIN_COINS:
         raise T.DataError(f"only {len(got)} coins usable (< {T.MIN_COINS}); infrastructure failure, not a result")
     return got, notes
@@ -230,8 +246,8 @@ def paper_track(datas, e0_ms, end_ms=None, c_side=T.C_SIDE, start_flat=True):
     a member without an active bar (stale) is cash, earns zero and stays in the denominator. A coin entering or leaving the active set is charged the cost of the weight change (entry on return,
     exit on the first stale day). Rh marks a coin whose open is missing at its last observed open (a delisting to a price near zero is not modelled).
     A calendar day is COUNTED (its return is finite) only if (a) at least MIN_ACTIVE coins are active and there is a member (otherwise the day is THIN) and (b) every coin with a positive held
-    weight has valid opens at j and j+1 (otherwise the day is UNPRICED for that series). An uncounted day is never given a zero return and never skipped from the books: positions, costs and entries
-    are tracked on every calendar day, and the arrays 'thin', 'unpriced' (rule) and 'unpriced_comp1' (comparator 1) say which days were not counted and why.
+    weight has valid opens at j and j+1 (otherwise the day is UNPRICED for that series). An uncounted day is never given a zero return and is never skipped from the positions: held weights are read from the grid on every calendar day and
+    entries are counted on every eligible day. The day's own return and its trade cost are NOT computed (an uncounted day has no return, and a window that contains one is INCONCLUSIVE); the arrays 'thin', 'unpriced' (rule) and 'unpriced_comp1' (comparator 1) say which days were not counted and why.
     The account starts flat at the first ELIGIBLE decision ('first'), counted or not."""
     G = grid(datas, e0_ms)
     O, W, B, ready, member, t = G["O"], G["W"], G["B"], G["ready"], G["member"], G["t"]
@@ -337,7 +353,7 @@ def render_table(rows, n, asof_ms, equity, notes, code_sha, e0_ms=None):
                  f"{r['w_eq'] * 100:.1f}% | {r['w_eq'] * equity:,.0f} | {act} |")
     L += ["", "TRADE = the signal changed, the coin just became ready, or it came back after a missing day (it starts flat): set the position to the target weight shown. HOLD = keep the position you set at the last change; do NOT resize it for today's volatility (policy A).",
           "If you trade only M of these coins, give each coin a slice of equity/M and size it by the 'target weight in own slice' column; fewer coins means less diversification and larger swings than the tested portfolio.", "",
-          "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(data, first 16) |", "|---|---|---|---|---|---|---|"]
+          "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(v1 data hash, first 16) |", "|---|---|---|---|---|---|---|"]
     for x in notes:
         L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('early_close_dropped', '')} | {x.get('last', x.get('reason', ''))} | {x.get('sha256', '')} |")
     return "\n".join(L) + "\n"
@@ -363,7 +379,7 @@ def render_paper(res, e0_ms, code_sha, notes, end_ms=None):
          f"- comparator 1, always-long volatility-scaled (same coins, same scaling every day, same costs): cumulative {f(a['cum'])}, max drawdown {f(a['maxdd'])}, Sharpe {f(a['sharpe'])}",
          f"- comparator 2, raw equal-weight buy-and-hold (no rebalancing, no scaling, entry cost once): cumulative {f(h['cum'])}, max drawdown {f(h['maxdd'])}, Sharpe {f(h['sharpe'])}", "",
          "Do not call comparator 1 'buy-and-hold'. Recompute at any time from public data with this file; compare the data hashes below.", "",
-         "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(data, first 16) |", "|---|---|---|---|---|---|---|"]
+         "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(v1 data hash, first 16) |", "|---|---|---|---|---|---|---|"]
     for x in notes:
         L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('early_close_dropped', '')} | {x.get('last', x.get('reason', ''))} | {x.get('sha256', '')} |")
     return "\n".join(L) + "\n"

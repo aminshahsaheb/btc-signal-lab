@@ -6,8 +6,11 @@ the verdict order are constants copied from the preregistration. D_min is read f
 in this file: it comes from trendsetup_v1.paper_track.
 
 OFFICIAL RUN. Every evaluation first checks, and stops on any mismatch: the numpy version; the v0 primitive pin; the sha256 of trendsetup_v1.py and of this file against CODE_SHA256_V1.txt and
-CODE_SHA256_EVAL.txt; the E0 file (exactly four lines, ends equal to the preregistered month rule). The official inputs are specs/trend-setup/E0.txt and specs/trend-setup/D_MIN.txt; a run on any
-other file (a rehearsal on a past window) is refused unless it carries --label, and the report then starts with that label. The official run is the GitHub workflow run-trend-eval.yml.
+CODE_SHA256_EVAL.txt; the E0 file (exactly four lines, ends equal to the preregistered month rule); and, after loading, that ALL 26 coins of the fixed universe loaded (a run with fewer is an
+infrastructure failure, never an evaluation). A run is OFFICIAL only if (1) it reads specs/trend-setup/E0.txt (and, for step 2, specs/trend-setup/D_MIN.txt) and (2) it runs inside the GitHub workflow
+run-trend-eval.yml on refs/heads/main (GITHUB_ACTIONS, GITHUB_REF and GITHUB_WORKFLOW_REF say so); this is a guard against accident, not against someone who forges the environment, which the reviewer
+checks in the workflow log. An official run refuses --label; any other run is a rehearsal and is refused unless it carries --label (the report starts with it). An official step 2 also requires
+D_MIN.txt to equal the number registered in the preregistration (the line D_MIN_REGISTERED=). The evaluator cannot prove that E0.txt equals the pull-request merge time: the reviewer checks that.
 
 UNPROVEN. Tests are synthetic and by the author of this code; no independent review yet.
 Run: python -I -B research/trend-setup/evaluate_trend_steps.py step2 --e0-file specs/trend-setup/E0.txt --window 12|24 --d-min-file specs/trend-setup/D_MIN.txt [--out DIR] [--label TEXT]
@@ -55,6 +58,38 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 OFFICIAL_E0 = REPO / "specs" / "trend-setup" / "E0.txt"
 OFFICIAL_D_MIN = REPO / "specs" / "trend-setup" / "D_MIN.txt"
+PREREG = REPO / "specs" / "trend-setup" / "PREREG_TREND_STEPS_v1.md"
+OFFICIAL_WORKFLOW_SUFFIX = "/.github/workflows/run-trend-eval.yml@refs/heads/main"
+
+
+class UniverseError(RuntimeError):
+    pass
+
+
+def is_official_context(env=None) -> bool:
+    """True only inside GitHub Actions, on refs/heads/main, in the workflow run-trend-eval.yml. A local run or a run from another branch or workflow is never official."""
+    import os
+    e = os.environ if env is None else env
+    return e.get("GITHUB_ACTIONS") == "true" and e.get("GITHUB_REF") == "refs/heads/main" and str(e.get("GITHUB_WORKFLOW_REF", "")).endswith(OFFICIAL_WORKFLOW_SUFFIX)
+
+
+def registered_d_min(text: str):
+    """The number written in the preregistration on a line D_MIN_REGISTERED=0.30 (exactly one such line); None while the owner has not written it (the line then reads D_MIN_REGISTERED=OPEN)."""
+    import re
+    got = re.findall(r"^D_MIN_REGISTERED=(\S+)\s*$", text, flags=re.M)
+    if len(got) != 1:
+        raise E0FileError(f"the preregistration must contain exactly one D_MIN_REGISTERED= line, found {len(got)}")
+    return float(got[0]) if re.fullmatch(r"0\.\d{1,4}", got[0]) and 0.0 < float(got[0]) < 1.0 else None
+
+
+def require_full_universe(datas: dict, notes: list, symbols=None) -> None:
+    """Every symbol of the fixed universe must have loaded. The loader may exclude a coin (fetch error, too many missing days) and carry on with at least 8 coins, which is right for a daily preview and
+    wrong for an evaluation: the preregistered portfolio has 26 coins and the denominator would change."""
+    want = tuple(T.UNIVERSE if symbols is None else symbols)
+    missing = [s for s in want if s not in datas]
+    if missing:
+        why = {x["symbol"]: x.get("reason", x.get("status", "")) for x in notes if x.get("symbol") in missing}
+        raise UniverseError("the fixed universe is incomplete, so this is an infrastructure failure and not an evaluation: " + "; ".join(f"{m}: {why.get(m, 'absent')}" for m in missing))
 
 
 def require_numpy(version: str | None = None) -> None:
@@ -161,7 +196,8 @@ def _iso(ms: int) -> str:
 # ----------------------------------------------------------------------------- window
 def window(res: dict, e0_ms: int, end_ms: int) -> dict:
     """Calendar-indexed view of a paper_track result: days j with E0 < t[j] < END and an open at j+1 (positions 2 .. Tn-2 of the grid). 'complete' = the grid reaches the exclusive end.
-    A day is counted only if R, Rb and Rh are all finite; D = R - Rb on counted days only. Every day without a finite R (or Rb) must be explained by a thin or unpriced flag of paper_track."""
+    A day is counted only if R, Rb and Rh are all finite; D = R - Rb on counted days only. Every day without a finite R (or Rb) must be explained by a thin or unpriced flag of paper_track, and a day with
+    a finite R must not be flagged thin or unpriced (a finite Rb must not be flagged thin or unpriced_comp1): either contradiction is refused."""
     t = np.asarray(res["t"])
     n = len(t)
     idx = np.arange(n)
@@ -175,6 +211,8 @@ def window(res: dict, e0_ms: int, end_ms: int) -> dict:
     fR, fRb, fRh = np.isfinite(R), np.isfinite(Rb), np.isfinite(Rh)
     if int((~fR & ~(thin | unp)).sum()) or int((~fRb & ~(thin | unp_b)).sum()):
         raise ValueError("a calendar day has no return and no thin or unpriced flag: the paper track lost a day")
+    if int((fR & (thin | unp)).sum()) or int((fRb & (thin | unp_b)).sum()):
+        raise ValueError("a calendar day has a finite return and also a thin or unpriced flag: the paper track contradicts itself")
     counted = fR & fRb & fRh
     D = np.where(counted, R - Rb, np.nan)
     if not np.array_equal(np.isfinite(D), counted):
@@ -321,7 +359,7 @@ def render(out: dict, e0_ms: int, end_ms: int, notes: list, sha: str, v1_sha: st
               f"| comparator 2 (raw equal-weight buy-and-hold) | {f(h['cum'])} | {h['maxdd']:.4f} |", "",
               f"average exposure: rule {out['avg_exposure_rule']:.3f}, comparator 1 {out['avg_exposure_comparator1']:.3f}; entries (a coin going from flat to long, every eligible day of the window) {out['entries_rule']}. "
               "Entries are a count of events, not independent observations: they are reported for context and enter no test."]
-    L += ["", "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(data, first 16) |", "|---|---|---|---|---|---|---|"]
+    L += ["", "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(v1 data hash, first 16) |", "|---|---|---|---|---|---|---|"]
     for x in notes:
         L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('early_close_dropped', '')} | {x.get('last', x.get('reason', ''))} | {x.get('sha256', '')} |")
     return "\n".join(L) + "\n"
@@ -360,10 +398,13 @@ def main(argv):
         raise SystemExit(f"frozen file check failed: {e}")
     e0_path = Path(opts["--e0-file"]).resolve()
     d_path = Path(opts["--d-min-file"]).resolve() if "--d-min-file" in opts else None
-    official = e0_path == OFFICIAL_E0 and (cmd == "step3" or d_path == OFFICIAL_D_MIN)
+    official_paths = e0_path == OFFICIAL_E0 and (cmd == "step3" or d_path == OFFICIAL_D_MIN)
+    official = official_paths and is_official_context()
     label = opts.get("--label", "")
+    if official and label.strip():
+        raise SystemExit("an official run carries no --label (a rehearsal label must never sit on an official result)")
     if not official and not label.strip():
-        raise SystemExit("a run on any file other than specs/trend-setup/E0.txt and D_MIN.txt is a rehearsal and must carry --label TEXT")
+        raise SystemExit("a run is official only inside the workflow run-trend-eval.yml on refs/heads/main with specs/trend-setup/E0.txt (and D_MIN.txt); every other run is a rehearsal and must carry --label TEXT")
     try:
         e0f = parse_e0_file(e0_path.read_text(encoding="utf-8"))
         d_min = parse_d_min_file(d_path.read_text(encoding="utf-8")) if cmd == "step2" and d_path is not None else None
@@ -373,6 +414,13 @@ def main(argv):
     if cmd == "step2":
         if opts.get("--window") not in ("12", "24") or d_min is None:
             raise SystemExit("step2 needs --window 12|24 and --d-min-file FILE (one line D_MIN=0.30 as written in the preregistration)")
+        if official:
+            try:
+                reg = registered_d_min(PREREG.read_text(encoding="utf-8"))
+            except (E0FileError, OSError) as e:
+                raise SystemExit(f"preregistration check failed: {e}")
+            if reg is None or reg != d_min:
+                raise SystemExit(f"D_MIN.txt ({d_min}) does not equal the D_min registered in the preregistration ({'OPEN' if reg is None else reg})")
         end = e0f["STEP2_END_12M"] if opts["--window"] == "12" else e0f["STEP2_END_24M"]
     else:
         end = e0f["STEP3_END"]
@@ -380,6 +428,10 @@ def main(argv):
     if now_ms < end + DAY_MS:
         raise SystemExit(f"window not complete: the day after the end ({_iso(end)}) has not closed yet")
     datas, notes = V.load_universe_v1(end + DAY_MS)
+    try:
+        require_full_universe(datas, notes)
+    except UniverseError as e:
+        raise SystemExit(str(e))
     res = V.paper_track(datas, e0, end_ms=end)
     if cmd == "step2":
         out = evaluate_step2(res, e0, end, d_min, final=(opts["--window"] == "24"))

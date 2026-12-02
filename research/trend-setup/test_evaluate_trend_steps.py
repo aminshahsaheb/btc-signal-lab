@@ -1,5 +1,6 @@
 """Synthetic tests for evaluate_trend_steps.py (no network). Same author as the code: NOT independent evidence. Run: python -I -B research/trend-setup/test_evaluate_trend_steps.py"""
 import math
+import os
 import sys
 import tempfile
 import unittest
@@ -164,6 +165,18 @@ class WindowAndMdd(unittest.TestCase):
         res2, e02, end2 = make_res(R, Rb=np.where(np.isfinite(R), 0.0, np.nan), Rh=R * 0, thin=(1,))
         self.assertEqual(E.window(res2, e02, end2)["thin_days"], 1)
 
+    def test_a_finite_return_with_a_thin_or_unpriced_flag_is_refused(self):
+        R = np.array([0.1, 0.1, 0.1, 0.1])
+        for key, series_name in (("thin", "R"), ("unpriced", "R"), ("thin", "Rb"), ("unpriced_comp1", "Rb")):
+            res, e0, end = make_res(R, Rb=R * 0, Rh=R * 0)
+            res[key][2 + 1] = True  # the paper track would never write this: a finite return that is also flagged
+            with self.assertRaises(ValueError, msg=f"{key}/{series_name}"):
+                E.window(res, e0, end)
+        # the other direction is legal: the rule may be unpriced while comparator 1 is not (and the other way round), as long as the flagged series has no return
+        res, e0, end = make_res(np.array([0.1, np.nan, 0.1]), Rb=np.array([0.0, 0.0, 0.0]), Rh=np.zeros(3))
+        w = E.window(res, e0, end)
+        self.assertEqual((w["n_counted"], w["unpriced_days"], w["unpriced_days_comp1"]), (2, 1, 0))
+
     def test_the_real_paper_track_always_explains_an_uncounted_day(self):
         N, g = 900, 600
         datas = {f"C{i}": _series(N, 10 + i) for i in range(5)}
@@ -253,7 +266,7 @@ class Step2(unittest.TestCase):
         self.assertEqual((low["status"], low["reason"], low["extend"], low["uncounted_days"], low["unpriced_days_rule"]), ("INCONCLUSIVE", "coverage", False, 1, 1))
         self.assertNotIn("ratio", low)
         res, e0, end = make_res(np.array(rule, float), Rb=np.zeros(L), Rh=np.array(hold, float), thin=())
-        res["R"][2 + 5] = np.nan
+        res["R"][2 + 5] = res["Rb"][2 + 5] = np.nan  # a thin day has no return in any series
         res["thin"][2 + 5] = True
         thin_out = E.evaluate_step2(res, e0, end, 0.3, False)
         self.assertEqual((thin_out["status"], thin_out["reason"], thin_out["thin_days"], thin_out["extend"]), ("INCONCLUSIVE", "coverage", 1, False))
@@ -443,6 +456,12 @@ class WorkflowConsistency(unittest.TestCase):
         self.assertEqual(E.OFFICIAL_E0.relative_to(REPO).as_posix(), "specs/trend-setup/E0.txt")
         self.assertEqual(E.OFFICIAL_D_MIN.relative_to(REPO).as_posix(), "specs/trend-setup/D_MIN.txt")
 
+    def test_the_official_workflow_refuses_to_run_from_any_branch_but_main(self):
+        txt = (self.WF / "run-trend-eval.yml").read_text(encoding="utf-8")
+        self.assertIn('"$GITHUB_REF" != "refs/heads/main"', txt)
+        self.assertLess(txt.index('"$GITHUB_REF" != "refs/heads/main"'), txt.index("Official evaluation"), "the branch check comes before the evaluation")
+        self.assertTrue(E.OFFICIAL_WORKFLOW_SUFFIX.endswith("run-trend-eval.yml@refs/heads/main"))
+
     def test_the_snapshot_workflow_gives_the_table_the_same_e0_and_the_rehearsal_is_labelled(self):
         txt = (self.WF / "run-trend-setup-v1.yml").read_text(encoding="utf-8")
         self.assertIn('E0_ARG="--e0 $(grep', txt)
@@ -470,6 +489,7 @@ class Render(unittest.TestCase):
         out3 = E.evaluate_step3(*make_res(np.full(60, 0.001), Rb=np.zeros(60), Rh=np.zeros(60)), n_boot=200)
         txt3 = E.render(out3, e0, end, notes, "e" * 64, "v" * 64, official=True)
         self.assertIn("seed 20261201", txt3)
+        self.assertIn("sha256(v1 data hash, first 16)", txt3)
         self.assertIn("official run: True", txt3)
         self.assertIn("uncounted days 0: thin", txt3)
         self.assertIn("not independent observations", txt3)
@@ -544,6 +564,77 @@ class InputFiles(unittest.TestCase):
         self.assertEqual(np.__version__, E.REQUIRED_NUMPY, "the tests themselves must run on the preregistered numpy")
 
 
+OK_ENV = dict(GITHUB_ACTIONS="true", GITHUB_REF="refs/heads/main", GITHUB_WORKFLOW_REF="aminshahsaheb/btc-signal-lab/.github/workflows/run-trend-eval.yml@refs/heads/main")
+
+
+class OfficialContext(unittest.TestCase):
+    def test_only_the_official_workflow_on_main_is_official(self):
+        self.assertTrue(E.is_official_context(OK_ENV))
+        bad = [{}, {k: v for k, v in OK_ENV.items() if k != "GITHUB_ACTIONS"}, dict(OK_ENV, GITHUB_ACTIONS="false"), dict(OK_ENV, GITHUB_REF="refs/heads/research/trend-setup-2026-11-20"),
+               dict(OK_ENV, GITHUB_REF="refs/tags/v1"), dict(OK_ENV, GITHUB_REF="refs/heads/main2"), {k: v for k, v in OK_ENV.items() if k != "GITHUB_WORKFLOW_REF"},
+               dict(OK_ENV, GITHUB_WORKFLOW_REF="a/b/.github/workflows/verify-trend-setup-v1.yml@refs/heads/main"), dict(OK_ENV, GITHUB_WORKFLOW_REF="a/b/.github/workflows/run-trend-eval.yml@refs/heads/other"),
+               dict(OK_ENV, GITHUB_WORKFLOW_REF="a/b/.github/workflows/run-trend-eval.yml@refs/pull/45/merge")]
+        for env in bad:
+            self.assertFalse(E.is_official_context(env), str(env))
+
+    def test_a_local_environment_is_not_official(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(E.is_official_context())
+
+
+class RegisteredDMin(unittest.TestCase):
+    def test_the_registered_number_is_read_from_exactly_one_line(self):
+        self.assertEqual(E.registered_d_min("x\nD_MIN_REGISTERED=0.30\ny\n"), 0.30)
+        self.assertIsNone(E.registered_d_min("D_MIN_REGISTERED=OPEN\n"))
+        for bad in ("", "D_MIN_REGISTERED=0.30\nD_MIN_REGISTERED=0.30\n", "D_MIN_REGISTERED=0.30 # note\n", "  D_MIN_REGISTERED=0.30\n"):
+            with self.assertRaises(E.E0FileError, msg=repr(bad)):
+                E.registered_d_min(bad)
+        for none in ("D_MIN_REGISTERED=1.0\n", "D_MIN_REGISTERED=0.0\n", "D_MIN_REGISTERED=30\n", "D_MIN_REGISTERED=0.30001\n"):
+            self.assertIsNone(E.registered_d_min(none), none)
+
+    def test_the_committed_preregistration_has_one_line_and_matches_a_committed_d_min_file(self):
+        txt = E.PREREG.read_text(encoding="utf-8")
+        reg = E.registered_d_min(txt)  # raises unless exactly one line
+        if E.OFFICIAL_D_MIN.exists():
+            self.assertEqual(E.parse_d_min_file(E.OFFICIAL_D_MIN.read_text()), reg, "D_MIN.txt and the preregistration must state the same number")
+        else:
+            self.assertIsNone(reg, "no D_MIN.txt yet: the preregistration must still say OPEN")
+
+
+class FullUniverse(unittest.TestCase):
+    def test_the_fixed_universe_is_26_coins(self):
+        self.assertEqual(len(T.UNIVERSE), 26)
+        self.assertEqual(len(set(T.UNIVERSE)), 26)
+
+    def test_a_complete_universe_passes_and_any_missing_coin_stops_the_evaluation(self):
+        datas = {s: {} for s in T.UNIVERSE}
+        notes = [dict(symbol=s, status="OK") for s in T.UNIVERSE]
+        E.require_full_universe(datas, notes)
+        for drop in (T.UNIVERSE[0], T.UNIVERSE[13], T.UNIVERSE[-1]):
+            part = {s: v for s, v in datas.items() if s != drop}
+            n2 = [dict(symbol=s, status="EXCLUDED", reason="missing_days=9") if s == drop else dict(symbol=s, status="OK") for s in T.UNIVERSE]
+            with self.assertRaises(E.UniverseError) as cm:
+                E.require_full_universe(part, n2)
+            self.assertIn(drop, str(cm.exception))
+            self.assertIn("missing_days=9", str(cm.exception))
+        with self.assertRaises(E.UniverseError):
+            E.require_full_universe({s: {} for s in T.UNIVERSE[:8]}, [])
+
+    def test_main_stops_before_any_return_is_computed_when_a_coin_was_excluded(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "D.txt"
+            d.write_text("D_MIN=0.30\n")
+            part = {s: {} for s in T.UNIVERSE[:25]}
+            notes = [dict(symbol=s, status="OK") for s in T.UNIVERSE[:25]] + [dict(symbol=T.UNIVERSE[25], status="EXCLUDED", reason="boom")]
+            with mock.patch.object(V, "load_universe_v1", return_value=(part, notes)), mock.patch.object(V, "paper_track", side_effect=AssertionError("must not run")):
+                for argv in (["x", "step3", "--e0-file", str(E.HERE / "REHEARSAL_E0.txt"), "--label", "rehearsal"],
+                             ["x", "step2", "--e0-file", str(E.HERE / "REHEARSAL_E0.txt"), "--window", "12", "--d-min-file", str(d), "--label", "rehearsal"]):
+                    with self.assertRaises(SystemExit) as cm:
+                        E.main(argv)
+                    self.assertIn("fixed universe is incomplete", str(cm.exception))
+                    self.assertIn(T.UNIVERSE[25], str(cm.exception))
+
+
 class Cli(unittest.TestCase):
     E0_FUTURE = "E0=2099-01-01T00:00:00Z\nSTEP2_END_12M=2100-01-01T00:00:00Z\nSTEP2_END_24M=2101-01-01T00:00:00Z\nSTEP3_END=2102-01-01T00:00:00Z\n"
 
@@ -573,11 +664,63 @@ class Cli(unittest.TestCase):
                 E.main(["x", "step2", "--e0-file", str(E.OFFICIAL_E0), "--window", "12", "--d-min-file", str(d)])
             self.assertIn("--label", str(cm.exception))
 
-    def test_the_official_paths_need_no_label(self):
-        # Before E0 is published the files are absent (a clear input error); afterwards the window is not complete for a long time. Either way the refusal is not about the label.
-        with self.assertRaises(SystemExit) as cm:
-            E.main(["x", "step3", "--e0-file", str(E.OFFICIAL_E0)])
-        self.assertNotIn("--label", str(cm.exception))
+    def official_files(self, td):
+        p, d = self.files(td)
+        prereg = Path(td) / "PREREG.md"
+        prereg.write_text("x\nD_MIN_REGISTERED=0.30\ny\n")
+        return p, d, prereg
+
+    def test_the_official_paths_outside_the_official_context_are_a_rehearsal_and_need_a_label(self):
+        with tempfile.TemporaryDirectory() as td:
+            p, d, prereg = self.official_files(td)
+            with mock.patch.object(E, "OFFICIAL_E0", p.resolve()), mock.patch.object(E, "OFFICIAL_D_MIN", d.resolve()):
+                for env in ({}, dict(OK_ENV, GITHUB_REF="refs/heads/research/trend-setup-2026-11-20"), dict(OK_ENV, GITHUB_WORKFLOW_REF="a/b/.github/workflows/other.yml@refs/heads/main")):
+                    with mock.patch.dict(os.environ, env, clear=True):
+                        for argv in (["x", "step3", "--e0-file", str(p)], ["x", "step2", "--e0-file", str(p), "--window", "12", "--d-min-file", str(d)]):
+                            with self.assertRaises(SystemExit) as cm:
+                                E.main(argv)
+                            self.assertIn("--label", str(cm.exception), str(env))
+                    with mock.patch.dict(os.environ, env, clear=True):  # with a label it is accepted as a rehearsal (and stops later because the window is in the future)
+                        with self.assertRaises(SystemExit) as cm:
+                            E.main(["x", "step3", "--e0-file", str(p), "--label", "rehearsal"])
+                        self.assertIn("not complete", str(cm.exception))
+
+    def test_an_official_run_needs_no_label_and_refuses_one(self):
+        with tempfile.TemporaryDirectory() as td:
+            p, d, prereg = self.official_files(td)
+            with mock.patch.object(E, "OFFICIAL_E0", p.resolve()), mock.patch.object(E, "OFFICIAL_D_MIN", d.resolve()), mock.patch.object(E, "PREREG", prereg), \
+                    mock.patch.dict(os.environ, OK_ENV, clear=True):
+                with self.assertRaises(SystemExit) as cm:
+                    E.main(["x", "step3", "--e0-file", str(p)])
+                self.assertIn("not complete", str(cm.exception))
+                with self.assertRaises(SystemExit) as cm:
+                    E.main(["x", "step3", "--e0-file", str(p), "--label", "REHEARSAL"])
+                self.assertIn("official run carries no --label", str(cm.exception))
+                with self.assertRaises(SystemExit) as cm:
+                    E.main(["x", "step2", "--e0-file", str(p), "--window", "12", "--d-min-file", str(d)])
+                self.assertIn("not complete", str(cm.exception))
+
+    def test_the_official_context_with_a_rehearsal_d_min_file_is_still_a_rehearsal(self):
+        with tempfile.TemporaryDirectory() as td:
+            p, d, prereg = self.official_files(td)
+            other = Path(td) / "other_D.txt"
+            other.write_text("D_MIN=0.30\n")
+            with mock.patch.object(E, "OFFICIAL_E0", p.resolve()), mock.patch.object(E, "OFFICIAL_D_MIN", d.resolve()), mock.patch.object(E, "PREREG", prereg), \
+                    mock.patch.dict(os.environ, OK_ENV, clear=True):
+                with self.assertRaises(SystemExit) as cm:
+                    E.main(["x", "step2", "--e0-file", str(p), "--window", "12", "--d-min-file", str(other)])
+                self.assertIn("--label", str(cm.exception))
+
+    def test_an_official_step2_needs_d_min_file_to_equal_the_registered_number(self):
+        with tempfile.TemporaryDirectory() as td:
+            p, d, prereg = self.official_files(td)
+            argv = ["x", "step2", "--e0-file", str(p), "--window", "12", "--d-min-file", str(d)]
+            for text, expect in (("D_MIN_REGISTERED=0.40\n", "does not equal"), ("D_MIN_REGISTERED=OPEN\n", "OPEN"), ("nothing\n", "preregistration check failed"), ("D_MIN_REGISTERED=0.30\nD_MIN_REGISTERED=0.30\n", "preregistration check failed")):
+                prereg.write_text(text)
+                with mock.patch.object(E, "OFFICIAL_E0", p.resolve()), mock.patch.object(E, "OFFICIAL_D_MIN", d.resolve()), mock.patch.object(E, "PREREG", prereg), mock.patch.dict(os.environ, OK_ENV, clear=True):
+                    with self.assertRaises(SystemExit) as cm:
+                        E.main(argv)
+                    self.assertIn(expect, str(cm.exception), text)
 
     def test_unknown_repeated_and_missing_options_are_refused(self):
         with tempfile.TemporaryDirectory() as td:

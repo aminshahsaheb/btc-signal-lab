@@ -604,6 +604,48 @@ class CloseTime(unittest.TestCase):
         self.assertEqual(V.early_close_opens(rows, dropped, {BASE + 5 * DAY}), {}, "a time that is also a kept bar is not taken from the dropped row")
 
 
+class DataHashV1(unittest.TestCase):
+    """Fourth review P2-04: the retained open of an early-closed bar changes returns, so the displayed data hash must cover it (v0's data_hash does not)."""
+
+    def base(self):
+        return series(330, calm_uptrend(330, 3))
+
+    def test_v0_hash_ignores_the_retained_open_and_the_v1_hash_does_not(self):
+        d = self.base()
+        a = dict(d, early_close_dropped=[BASE + 400 * DAY], open_only={BASE + 400 * DAY: 10.0})
+        b = dict(d, early_close_dropped=[BASE + 400 * DAY], open_only={BASE + 400 * DAY: 20.0})
+        self.assertEqual(T.data_hash(a), T.data_hash(b), "this is the gap the review found")
+        self.assertNotEqual(V.data_hash_v1(a), V.data_hash_v1(b))
+
+    def test_v1_hash_covers_the_dropped_times_the_ohlc_arrays_and_ignores_dict_order(self):
+        d = self.base()
+        x = dict(d, early_close_dropped=[BASE + 400 * DAY, BASE + 300 * DAY], open_only={BASE + 400 * DAY: 10.0, BASE + 300 * DAY: 5.0})
+        y = dict(d, early_close_dropped=[BASE + 300 * DAY, BASE + 400 * DAY], open_only={BASE + 300 * DAY: 5.0, BASE + 400 * DAY: 10.0})
+        self.assertEqual(V.data_hash_v1(x), V.data_hash_v1(y))
+        self.assertNotEqual(V.data_hash_v1(x), V.data_hash_v1(dict(x, early_close_dropped=[BASE + 300 * DAY])))
+        self.assertNotEqual(V.data_hash_v1(x), V.data_hash_v1(dict(x, open_only={BASE + 300 * DAY: 5.0})))
+        self.assertNotEqual(V.data_hash_v1(x), V.data_hash_v1(dict(x, c=d["c"] * 1.0000001)))
+        self.assertEqual(len(V.data_hash_v1(x)), 64)
+        self.assertNotEqual(V.data_hash_v1(dict(d, early_close_dropped=[], open_only={})), T.data_hash(d))
+
+    def test_the_loader_notes_show_the_v1_hash(self):
+        n = 340
+        syms = tuple(f"S{i}USDT" for i in range(8))
+        full = {s: series(n, calm_uptrend(n, 50 + i), symbol=s) for i, s in enumerate(syms)}
+        by = {s: rows_of(full[s], early={310: int(full[s]["t"][310]) + 5_000} if i == 0 else None) for i, s in enumerate(syms)}
+        got, notes = V.load_universe_v1(BASE + n * DAY, http_get=fake_http(by), sleep=lambda s: None, symbols=syms)
+        for note in notes:
+            d = got[note["symbol"]]
+            self.assertEqual(note["sha256"], V.data_hash_v1(d)[:16])
+            self.assertNotEqual(note["sha256"], T.data_hash(d)[:16])
+        by2 = dict(by)
+        by2[syms[0]] = rows_of(full[syms[0]], early={310: int(full[syms[0]]["t"][310]) + 5_000})
+        by2[syms[0]][310][1] = str(float(by2[syms[0]][310][1]) * 1.5)  # only the retained open differs
+        got2, notes2 = V.load_universe_v1(BASE + n * DAY, http_get=fake_http(by2), sleep=lambda s: None, symbols=syms)
+        self.assertEqual(T.data_hash(got[syms[0]]), T.data_hash(got2[syms[0]]))
+        self.assertNotEqual(notes[0]["sha256"], notes2[0]["sha256"])
+
+
 class ExposureAndEntries(unittest.TestCase):
     """The paper track also reports the invested fraction per counted day and the number of entries (for the preregistered report)."""
 
