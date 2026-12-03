@@ -8,8 +8,8 @@ in this file: it comes from trendsetup_v1.paper_track.
 OFFICIAL RUN. Every evaluation first checks, and stops on any mismatch: the numpy version; the v0 primitive pin; the sha256 of trendsetup_v1.py and of this file against CODE_SHA256_V1.txt and
 CODE_SHA256_EVAL.txt; the E0 file (exactly four lines, ends equal to the preregistered month rule); and, after loading, that ALL 26 coins of the fixed universe loaded (a run with fewer is an
 infrastructure failure, never an evaluation). A run is OFFICIAL only if (1) it reads specs/trend-setup/E0.txt (and, for step 2, specs/trend-setup/D_MIN.txt) and (2) it runs inside the GitHub workflow
-run-trend-eval.yml on refs/heads/main (GITHUB_ACTIONS, GITHUB_REF and GITHUB_WORKFLOW_REF say so); this is a guard against accident, not against someone who forges the environment, which the reviewer
-checks in the workflow log. An official run refuses --label; any other run is a rehearsal and is refused unless it carries --label (the report starts with it). An official step 2 also requires
+run-trend-eval.yml of the repository aminshahsaheb/btc-signal-lab on refs/heads/main (GITHUB_ACTIONS, GITHUB_REPOSITORY, GITHUB_REF and the full GITHUB_WORKFLOW_REF say so; a fork's main does not
+pass); this is a guard against accident and against a normal run in a fork, not against someone who forges the environment, which the reviewer checks in the workflow log. An official run refuses --label; any other run is a rehearsal and is refused unless it carries --label (the report starts with it). An official step 2 also requires
 D_MIN.txt to equal the number registered in the preregistration (the line D_MIN_REGISTERED=). The evaluator cannot prove that E0.txt equals the pull-request merge time: the reviewer checks that.
 
 UNPROVEN. Tests are synthetic and by the author of this code; no independent review yet.
@@ -59,7 +59,8 @@ REPO = HERE.parents[1]
 OFFICIAL_E0 = REPO / "specs" / "trend-setup" / "E0.txt"
 OFFICIAL_D_MIN = REPO / "specs" / "trend-setup" / "D_MIN.txt"
 PREREG = REPO / "specs" / "trend-setup" / "PREREG_TREND_STEPS_v1.md"
-OFFICIAL_WORKFLOW_SUFFIX = "/.github/workflows/run-trend-eval.yml@refs/heads/main"
+OFFICIAL_REPOSITORY = "aminshahsaheb/btc-signal-lab"
+OFFICIAL_WORKFLOW_REF = OFFICIAL_REPOSITORY + "/.github/workflows/run-trend-eval.yml@refs/heads/main"  # compared in full, never as a suffix: a fork's workflow has the same path
 
 
 class UniverseError(RuntimeError):
@@ -67,10 +68,12 @@ class UniverseError(RuntimeError):
 
 
 def is_official_context(env=None) -> bool:
-    """True only inside GitHub Actions, on refs/heads/main, in the workflow run-trend-eval.yml. A local run or a run from another branch or workflow is never official."""
+    """True only inside GitHub Actions, in the repository aminshahsaheb/btc-signal-lab, on refs/heads/main, in the workflow run-trend-eval.yml of that repository. A local run, a run from another branch,
+    workflow or repository (a fork's main included) is never official. The repository and the full workflow reference are compared for equality; a suffix check would accept a fork."""
     import os
     e = os.environ if env is None else env
-    return e.get("GITHUB_ACTIONS") == "true" and e.get("GITHUB_REF") == "refs/heads/main" and str(e.get("GITHUB_WORKFLOW_REF", "")).endswith(OFFICIAL_WORKFLOW_SUFFIX)
+    return (e.get("GITHUB_ACTIONS") == "true" and e.get("GITHUB_REPOSITORY") == OFFICIAL_REPOSITORY and e.get("GITHUB_REF") == "refs/heads/main"
+            and e.get("GITHUB_WORKFLOW_REF") == OFFICIAL_WORKFLOW_REF)
 
 
 def registered_d_min(text: str):
@@ -359,7 +362,7 @@ def render(out: dict, e0_ms: int, end_ms: int, notes: list, sha: str, v1_sha: st
               f"| comparator 2 (raw equal-weight buy-and-hold) | {f(h['cum'])} | {h['maxdd']:.4f} |", "",
               f"average exposure: rule {out['avg_exposure_rule']:.3f}, comparator 1 {out['avg_exposure_comparator1']:.3f}; entries (a coin going from flat to long, every eligible day of the window) {out['entries_rule']}. "
               "Entries are a count of events, not independent observations: they are reported for context and enter no test."]
-    L += ["", "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(v1 data hash, first 16) |", "|---|---|---|---|---|---|---|"]
+    L += ["", "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256 (v1 data hash, full) |", "|---|---|---|---|---|---|---|"]
     for x in notes:
         L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('early_close_dropped', '')} | {x.get('last', x.get('reason', ''))} | {x.get('sha256', '')} |")
     return "\n".join(L) + "\n"

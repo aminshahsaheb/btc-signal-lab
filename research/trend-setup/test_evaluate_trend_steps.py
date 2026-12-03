@@ -199,6 +199,17 @@ def _series(n, seed):
 
 
 class Step2(unittest.TestCase):
+    def test_the_reported_coverage_is_counted_over_calendar_days(self):
+        R = np.array([0.0, 0.01, -0.01, 0.02, 0.0, 0.01, 0.0, 0.01, 0.0, 0.01])
+        res, e0, end = make_res(R)
+        out = E.evaluate_step2(res, e0, end, 0.3, False)
+        self.assertEqual((out["calendar_days"], out["counted_days"], out["coverage"]), (10, 10, 1.0))
+        R2 = R.copy()
+        R2[3] = np.nan
+        res2, e0, end = make_res(R2, Rb=np.where(np.isfinite(R2), 0.0, np.nan))
+        out2 = E.evaluate_step2(res2, e0, end, 0.3, False)
+        self.assertEqual((out2["calendar_days"], out2["counted_days"], out2["coverage"], out2["status"]), (10, 9, 0.9, "INCONCLUSIVE"))
+
     def run_step(self, rule_ret, hold_ret, d_min=0.3, final=False, nan_days=()):
         R = np.array(rule_ret, float)
         Rh = np.array(hold_ret, float)
@@ -460,7 +471,18 @@ class WorkflowConsistency(unittest.TestCase):
         txt = (self.WF / "run-trend-eval.yml").read_text(encoding="utf-8")
         self.assertIn('"$GITHUB_REF" != "refs/heads/main"', txt)
         self.assertLess(txt.index('"$GITHUB_REF" != "refs/heads/main"'), txt.index("Official evaluation"), "the branch check comes before the evaluation")
-        self.assertTrue(E.OFFICIAL_WORKFLOW_SUFFIX.endswith("run-trend-eval.yml@refs/heads/main"))
+        self.assertTrue(E.OFFICIAL_WORKFLOW_REF.endswith("run-trend-eval.yml@refs/heads/main"))
+
+    def test_the_official_workflow_refuses_to_run_in_any_repository_but_this_one_before_anything_else(self):
+        txt = (self.WF / "run-trend-eval.yml").read_text(encoding="utf-8")
+        repo_check = f'"$GITHUB_REPOSITORY" != "{E.OFFICIAL_REPOSITORY}"'
+        wf_check = f'"$GITHUB_WORKFLOW_REF" != "{E.OFFICIAL_WORKFLOW_REF}"'
+        for needle in (repo_check, wf_check):
+            self.assertIn(needle, txt)
+            self.assertLess(txt.index(needle), txt.index("actions/checkout"), "the identity checks run before the checkout and before anything is evaluated")
+        self.assertEqual(E.OFFICIAL_REPOSITORY, "aminshahsaheb/btc-signal-lab")
+        self.assertEqual(E.OFFICIAL_WORKFLOW_REF, "aminshahsaheb/btc-signal-lab/.github/workflows/run-trend-eval.yml@refs/heads/main")
+        self.assertFalse(hasattr(E, "OFFICIAL_WORKFLOW_SUFFIX"), "no suffix comparison is left: a fork's workflow has the same path")
 
     def test_the_snapshot_workflow_gives_the_table_the_same_e0_and_the_rehearsal_is_labelled(self):
         txt = (self.WF / "run-trend-setup-v1.yml").read_text(encoding="utf-8")
@@ -489,7 +511,10 @@ class Render(unittest.TestCase):
         out3 = E.evaluate_step3(*make_res(np.full(60, 0.001), Rb=np.zeros(60), Rh=np.zeros(60)), n_boot=200)
         txt3 = E.render(out3, e0, end, notes, "e" * 64, "v" * 64, official=True)
         self.assertIn("seed 20261201", txt3)
-        self.assertIn("sha256(v1 data hash, first 16)", txt3)
+        self.assertIn("sha256 (v1 data hash, full)", txt3)
+        full = "0123456789abcdef" * 4
+        txtf = E.render(out3, e0, end, [dict(notes[0], sha256=full)], "e" * 64, "v" * 64)
+        self.assertIn(f"| {full} |", txtf, "the evaluator report prints the full 64-hex v1 data digest (fifth review, small improvement)")
         self.assertIn("official run: True", txt3)
         self.assertIn("uncounted days 0: thin", txt3)
         self.assertIn("not independent observations", txt3)
@@ -564,17 +589,35 @@ class InputFiles(unittest.TestCase):
         self.assertEqual(np.__version__, E.REQUIRED_NUMPY, "the tests themselves must run on the preregistered numpy")
 
 
-OK_ENV = dict(GITHUB_ACTIONS="true", GITHUB_REF="refs/heads/main", GITHUB_WORKFLOW_REF="aminshahsaheb/btc-signal-lab/.github/workflows/run-trend-eval.yml@refs/heads/main")
+OK_ENV = dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY="aminshahsaheb/btc-signal-lab", GITHUB_REF="refs/heads/main",
+              GITHUB_WORKFLOW_REF="aminshahsaheb/btc-signal-lab/.github/workflows/run-trend-eval.yml@refs/heads/main")
+FORK = "someoneelse/btc-signal-lab"
 
 
 class OfficialContext(unittest.TestCase):
     def test_only_the_official_workflow_on_main_is_official(self):
         self.assertTrue(E.is_official_context(OK_ENV))
+        wf = "/.github/workflows/run-trend-eval.yml"
         bad = [{}, {k: v for k, v in OK_ENV.items() if k != "GITHUB_ACTIONS"}, dict(OK_ENV, GITHUB_ACTIONS="false"), dict(OK_ENV, GITHUB_REF="refs/heads/research/trend-setup-2026-11-20"),
                dict(OK_ENV, GITHUB_REF="refs/tags/v1"), dict(OK_ENV, GITHUB_REF="refs/heads/main2"), {k: v for k, v in OK_ENV.items() if k != "GITHUB_WORKFLOW_REF"},
-               dict(OK_ENV, GITHUB_WORKFLOW_REF="a/b/.github/workflows/verify-trend-setup-v1.yml@refs/heads/main"), dict(OK_ENV, GITHUB_WORKFLOW_REF="a/b/.github/workflows/run-trend-eval.yml@refs/heads/other"),
-               dict(OK_ENV, GITHUB_WORKFLOW_REF="a/b/.github/workflows/run-trend-eval.yml@refs/pull/45/merge")]
+               dict(OK_ENV, GITHUB_WORKFLOW_REF=OK_ENV["GITHUB_REPOSITORY"] + "/.github/workflows/verify-trend-setup-v1.yml@refs/heads/main"),
+               dict(OK_ENV, GITHUB_WORKFLOW_REF=OK_ENV["GITHUB_REPOSITORY"] + wf + "@refs/heads/other"),
+               dict(OK_ENV, GITHUB_WORKFLOW_REF=OK_ENV["GITHUB_REPOSITORY"] + wf + "@refs/pull/45/merge")]
         for env in bad:
+            self.assertFalse(E.is_official_context(env), str(env))
+
+    def test_a_run_in_another_repository_is_never_official(self):
+        """Fifth review, P1: a fork can run a workflow with the same file name on its own main, so the branch and the workflow suffix are not enough."""
+        wf = "/.github/workflows/run-trend-eval.yml@refs/heads/main"
+        for env in (dict(OK_ENV, GITHUB_REPOSITORY=FORK),                                                          # wrong repository, everything else right
+                    dict(OK_ENV, GITHUB_WORKFLOW_REF=FORK + wf),                                                   # wrong owner in the workflow reference, repository variable right
+                    dict(OK_ENV, GITHUB_REPOSITORY=FORK, GITHUB_WORKFLOW_REF=FORK + wf),                           # a complete fork run on the fork's own main
+                    {k: v for k, v in OK_ENV.items() if k != "GITHUB_REPOSITORY"},                                 # no repository variable at all
+                    dict(OK_ENV, GITHUB_REPOSITORY="aminshahsaheb/other-repo"), dict(OK_ENV, GITHUB_REPOSITORY="aminshahsaheb/btc-signal-lab-fork"),
+                    dict(OK_ENV, GITHUB_REPOSITORY="Aminshahsaheb/btc-signal-lab"), dict(OK_ENV, GITHUB_REPOSITORY="aminshahsaheb/btc-signal-lab "),
+                    dict(OK_ENV, GITHUB_WORKFLOW_REF="evil/" + OK_ENV["GITHUB_WORKFLOW_REF"]),                   # the old suffix check would have accepted this
+                    dict(OK_ENV, GITHUB_WORKFLOW_REF=OK_ENV["GITHUB_WORKFLOW_REF"] + "x"),
+                    dict(OK_ENV, GITHUB_WORKFLOW_REF="Aminshahsaheb/btc-signal-lab" + wf)):
             self.assertFalse(E.is_official_context(env), str(env))
 
     def test_a_local_environment_is_not_official(self):
@@ -674,7 +717,8 @@ class Cli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p, d, prereg = self.official_files(td)
             with mock.patch.object(E, "OFFICIAL_E0", p.resolve()), mock.patch.object(E, "OFFICIAL_D_MIN", d.resolve()):
-                for env in ({}, dict(OK_ENV, GITHUB_REF="refs/heads/research/trend-setup-2026-11-20"), dict(OK_ENV, GITHUB_WORKFLOW_REF="a/b/.github/workflows/other.yml@refs/heads/main")):
+                for env in ({}, dict(OK_ENV, GITHUB_REF="refs/heads/research/trend-setup-2026-11-20"), dict(OK_ENV, GITHUB_WORKFLOW_REF="a/b/.github/workflows/other.yml@refs/heads/main"),
+                            dict(OK_ENV, GITHUB_REPOSITORY=FORK, GITHUB_WORKFLOW_REF=FORK + "/.github/workflows/run-trend-eval.yml@refs/heads/main")):  # the last one is a complete run in a fork's main
                     with mock.patch.dict(os.environ, env, clear=True):
                         for argv in (["x", "step3", "--e0-file", str(p)], ["x", "step2", "--e0-file", str(p), "--window", "12", "--d-min-file", str(d)]):
                             with self.assertRaises(SystemExit) as cm:
@@ -723,13 +767,22 @@ class Cli(unittest.TestCase):
                     self.assertIn(expect, str(cm.exception), text)
 
     def test_unknown_repeated_and_missing_options_are_refused(self):
+        """Each case carries --label (except where the label is the point), so the only thing that can refuse it is the option check itself, and the reason is asserted."""
         with tempfile.TemporaryDirectory() as td:
             p, d = self.files(td)
-            bad = (["x", "step3", "--e0-file", str(p), "--window", "12"], ["x", "step3", "--e0-file", str(p), "--e0-file", str(p)], ["x", "step3"], ["x", "step9", "--e0-file", str(p)],
-                   ["x", "step3", "--e0-file", str(p), "--label"], ["x", "step2", "--e0-file", str(p), "--d-min", "0.3", "--window", "12", "--label", "r"], ["x"])
-            for argv in bad:
-                with self.assertRaises(SystemExit, msg=str(argv)):
+            lab = ["--label", "r"]
+            bad = ((["x", "step3", "--e0-file", str(p), "--window", "12"] + lab, "each once"),
+                   (["x", "step3", "--e0-file", str(p), "--e0-file", str(p)] + lab, "each once"),
+                   (["x", "step3"] + lab, "--e0-file is required"),
+                   (["x", "step9", "--e0-file", str(p)] + lab, "usage"),
+                   (["x", "step3", "--e0-file", str(p), "--label"], "every option needs a value"),
+                   (["x", "step2", "--e0-file", str(p), "--d-min", "0.3", "--window", "12"] + lab, "each once"),
+                   (["x", "step2", "--e0-file", str(p), "--window", "12", "--window", "24", "--d-min-file", str(d)] + lab, "each once"),
+                   (["x"], "usage"))
+            for argv, why in bad:
+                with self.assertRaises(SystemExit, msg=str(argv)) as cm:
                     E.main(argv)
+                self.assertIn(why, str(cm.exception), str(argv))
 
     def test_step2_needs_window_and_a_d_min_file_and_a_bad_file_is_refused(self):
         with tempfile.TemporaryDirectory() as td:

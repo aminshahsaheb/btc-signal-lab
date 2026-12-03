@@ -24,8 +24,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Official runs happen on main only
+      - name: Official runs happen in this repository, on main only
         run: |
+          if [ "$GITHUB_REPOSITORY" != "aminshahsaheb/btc-signal-lab" ]; then
+            echo "The official evaluation runs only in aminshahsaheb/btc-signal-lab (this run is in ${GITHUB_REPOSITORY}). A run in a fork is never official."
+            exit 1
+          fi
+          if [ "$GITHUB_WORKFLOW_REF" != "aminshahsaheb/btc-signal-lab/.github/workflows/run-trend-eval.yml@refs/heads/main" ]; then
+            echo "The official evaluation runs only from the workflow aminshahsaheb/btc-signal-lab/.github/workflows/run-trend-eval.yml@refs/heads/main (this run is ${GITHUB_WORKFLOW_REF})."
+            exit 1
+          fi
           if [ "$GITHUB_REF" != "refs/heads/main" ]; then
             echo "The official evaluation runs only from refs/heads/main (this run is on ${GITHUB_REF}). Re-run it with the branch main."
             exit 1

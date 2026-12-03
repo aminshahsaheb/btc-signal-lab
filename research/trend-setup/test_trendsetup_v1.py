@@ -352,6 +352,16 @@ class TableWithE0(unittest.TestCase):
         self.assertIn("PREVIEW: no E0", V.render_table(rows, n, asof, 10_000, notes, "s" * 64))
         self.assertIn("is not strictly after E0", V.render_table(rows, n, asof, 10_000, notes, "s" * 64, e0_ms=asof))
 
+    def test_the_daily_table_shows_16_characters_of_the_full_digest(self):
+        b, e0 = self.b, BASE + self.b * DAY
+        full = "0123456789abcdef" * 4
+        notes = [dict(symbol="X", status="OK", bars=self.n, missing_days=0, early_close_dropped=0, last="2024-01-01", sha256=full)]
+        asof = BASE + (b + 1) * DAY
+        rows, n = V.table_rows({"X": cut(self.full, b)}, asof, e0)
+        txt = V.render_table(rows, n, asof, 10_000, notes, "s" * 64, e0_ms=e0)
+        self.assertIn(f"| {full[:16]} |", txt)
+        self.assertNotIn(full, txt)
+
 
 class E0Timing(unittest.TestCase):
     """Second review P1-02: a day counts only if the decision that created its weight (the close of the previous bar) is strictly after the exact E0 instant."""
@@ -636,8 +646,9 @@ class DataHashV1(unittest.TestCase):
         got, notes = V.load_universe_v1(BASE + n * DAY, http_get=fake_http(by), sleep=lambda s: None, symbols=syms)
         for note in notes:
             d = got[note["symbol"]]
-            self.assertEqual(note["sha256"], V.data_hash_v1(d)[:16])
-            self.assertNotEqual(note["sha256"], T.data_hash(d)[:16])
+            self.assertEqual(note["sha256"], V.data_hash_v1(d), "the loader keeps the full 64-hex digest (the daily table shows 16 characters, the evaluator report the full digest)")
+            self.assertEqual(len(note["sha256"]), 64)
+            self.assertNotEqual(note["sha256"], T.data_hash(d))
         by2 = dict(by)
         by2[syms[0]] = rows_of(full[syms[0]], early={310: int(full[syms[0]]["t"][310]) + 5_000})
         by2[syms[0]][310][1] = str(float(by2[syms[0]][310][1]) * 1.5)  # only the retained open differs
@@ -686,6 +697,16 @@ class RenderNotes(unittest.TestCase):
         self.assertIn("| early-close dropped |", txt)
         self.assertIn("| C0 | OK | 340 | 1 | 1 | 2024-01-01 | ab |", txt)
         self.assertIn("| C1 | OK | 340 | 0 |  | 2024-01-01 | cd |", txt)
+
+    def test_the_paper_report_shows_16_characters_of_the_full_digest(self):
+        N = 340
+        datas = {f"C{i}": series(N, calm_uptrend(N, 10 + i), symbol=f"C{i}") for i in range(5)}
+        res = V.paper_track(datas, e0_ms=BASE + 300 * DAY)
+        full = "fedcba9876543210" * 4
+        notes = [dict(symbol="C0", status="OK", bars=340, missing_days=0, early_close_dropped=0, last="2024-01-01", sha256=full)]
+        txt = V.render_paper(res, BASE + 300 * DAY, "x" * 64, notes)
+        self.assertIn(f"| {full[:16]} |", txt)
+        self.assertNotIn(full, txt)
 
 
 if __name__ == "__main__":

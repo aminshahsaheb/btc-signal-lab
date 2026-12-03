@@ -20,7 +20,8 @@ rule or the manual routine disagree. v0 is NOT edited: its code, hashes, T0 and 
      open prices and at least MIN_ACTIVE coins are active; every other day is THIN or UNPRICED, is never given a zero return, is reported, and a Step 2 or Step 3 window that contains one is INCONCLUSIVE.
      (d) Entries and the initial flat-account start are tracked from the first eligible decision, counted or not (an uncounted day has no return and no cost figure).
   8. (fifth draft, 2026-12-02, after the fourth review) The data hash shown in the data tables is a v1 hash that also covers the early-closed bars and their retained opens (v0's data_hash ignores them although they
-     now affect returns); v0's function is unchanged. The evaluator, not this file, enforces the full 26-coin universe and the official-run context.
+     now affect returns); v0's function is unchanged. The loader keeps the full 64-hex digest in its notes; the daily table shows its first 16 characters and the evaluator report the full digest (fifth review).
+     The evaluator, not this file, enforces the full 26-coin universe and the official-run context (repository, workflow and branch).
 The Donchian states, vol30, the 0.50 cap, the 260-bar warm-up, the universe and the 0.08% per side cost are imported unchanged from trendsetup.py, whose SHA-256 is
 pinned below (a mismatch stops the program).
 
@@ -145,7 +146,7 @@ def load_universe_v1(end_ms, http_get=T.default_http_get, sleep=time.sleep, symb
             continue
         got[s] = d
         notes.append(dict(symbol=s, status="OK", bars=len(d["c"]), missing_days=d["missing_days"], early_close_dropped=len(d["early_close_dropped"]),
-                          last=time.strftime("%Y-%m-%d", time.gmtime(int(d["t"][-1]) / 1000)), sha256=data_hash_v1(d)[:16]))
+                          last=time.strftime("%Y-%m-%d", time.gmtime(int(d["t"][-1]) / 1000)), sha256=data_hash_v1(d)))
     if len(got) < T.MIN_COINS:
         raise T.DataError(f"only {len(got)} coins usable (< {T.MIN_COINS}); infrastructure failure, not a result")
     return got, notes
@@ -355,7 +356,7 @@ def render_table(rows, n, asof_ms, equity, notes, code_sha, e0_ms=None):
           "If you trade only M of these coins, give each coin a slice of equity/M and size it by the 'target weight in own slice' column; fewer coins means less diversification and larger swings than the tested portfolio.", "",
           "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(v1 data hash, first 16) |", "|---|---|---|---|---|---|---|"]
     for x in notes:
-        L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('early_close_dropped', '')} | {x.get('last', x.get('reason', ''))} | {x.get('sha256', '')} |")
+        L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('early_close_dropped', '')} | {x.get('last', x.get('reason', ''))} | {str(x.get('sha256', ''))[:16]} |")
     return "\n".join(L) + "\n"
 
 
@@ -381,7 +382,7 @@ def render_paper(res, e0_ms, code_sha, notes, end_ms=None):
          "Do not call comparator 1 'buy-and-hold'. Recompute at any time from public data with this file; compare the data hashes below.", "",
          "## Data", "| symbol | status | bars | missing | early-close dropped | last | sha256(v1 data hash, first 16) |", "|---|---|---|---|---|---|---|"]
     for x in notes:
-        L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('early_close_dropped', '')} | {x.get('last', x.get('reason', ''))} | {x.get('sha256', '')} |")
+        L.append(f"| {x['symbol']} | {x['status']} | {x.get('bars', '')} | {x.get('missing_days', '')} | {x.get('early_close_dropped', '')} | {x.get('last', x.get('reason', ''))} | {str(x.get('sha256', ''))[:16]} |")
     return "\n".join(L) + "\n"
 
 
