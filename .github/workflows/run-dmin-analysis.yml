@@ -1,0 +1,40 @@
+name: D_min analysis (research only, descriptive; nothing here is a preregistered result)
+# Triggered by a push that touches research/trend-setup/DMIN_ANALYSIS_REQUEST.txt on a research/trend-setup-* branch. Runs research/trend-setup/dmin_analysis.py on public Binance daily data.
+# It changes no frozen file and no record. UNPROVEN.
+on:
+  push:
+    branches:
+      - 'research/trend-setup-**'
+    paths:
+      - 'research/trend-setup/DMIN_ANALYSIS_REQUEST.txt'
+permissions:
+  contents: read
+concurrency:
+  group: dmin-analysis
+  cancel-in-progress: false
+jobs:
+  analysis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned numpy
+        run: python -m pip install numpy==2.5.3
+      - name: Frozen v0/v1 hashes still match (the analysis imports them)
+        run: cd research/trend-setup && sha256sum -c CODE_SHA256_V1.txt
+      - name: Analysis
+        run: python -I -B research/trend-setup/dmin_analysis.py dmin_out
+      - name: Step summary
+        if: always()
+        run: |
+          echo "commit ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f dmin_out/dmin_analysis.md ]; then cat dmin_out/dmin_analysis.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dmin-analysis
+          path: dmin_out/
+          retention-days: 90
