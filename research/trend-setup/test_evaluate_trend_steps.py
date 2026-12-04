@@ -513,10 +513,10 @@ class Render(unittest.TestCase):
         self.assertIn("official run: False", txt)
         out3 = E.evaluate_step3(*make_res(np.full(60, 0.001), Rb=np.zeros(60), Rh=np.zeros(60)), n_boot=200)
         full = "0123456789abcdef" * 4
-        with mock.patch.dict(os.environ, OK_ENV, clear=True):  # an unlabeled report exists only in the official context
-            self.assertNotIn("REHEARSAL", E.render(out, e0, end, notes, "e" * 64, "v" * 64))
-            txt3 = E.render(out3, e0, end, notes, "e" * 64, "v" * 64)
-            txtf = E.render(out3, e0, end, [dict(notes[0], sha256=full)], "e" * 64, "v" * 64)
+        # the official format exists only in the internal formatter that main() calls
+        self.assertNotIn("REHEARSAL", E._render_report(out, e0, end, notes, "e" * 64, "v" * 64, "", True))
+        txt3 = E._render_report(out3, e0, end, notes, "e" * 64, "v" * 64, "", True)
+        txtf = E._render_report(out3, e0, end, [dict(notes[0], sha256=full)], "e" * 64, "v" * 64, "", True)
         self.assertIn("seed 20261201", txt3)
         self.assertIn("sha256 (v1 data hash, full)", txt3)
         self.assertIn(f"| {full} |", txtf, "the evaluator report prints the full 64-hex v1 data digest (fifth review, small improvement)")
@@ -526,7 +526,7 @@ class Render(unittest.TestCase):
 
 
 class RenderStatusCannotBeForged(unittest.TestCase):
-    """Sixth review P2: the public formatter must not be able to print `official run: True` outside the validated main() path."""
+    """Sixth and seventh review P2: the public formatter must never be able to print `official run: True`, not even inside the official environment; only main() reaches the internal formatter."""
 
     def setUp(self):
         R = np.array([0.0, -0.10, 0.02])
@@ -537,9 +537,12 @@ class RenderStatusCannotBeForged(unittest.TestCase):
     def call(self, **kw):
         return E.render(self.out, self.e0, self.end, self.notes, "e" * 64, "v" * 64, **kw)
 
-    def test_there_is_no_official_argument_to_set(self):
+    def internal(self, label, official):
+        return E._render_report(self.out, self.e0, self.end, self.notes, "e" * 64, "v" * 64, label, official)
+
+    def test_the_public_formatter_has_no_official_argument(self):
         import inspect
-        self.assertNotIn("official", inspect.signature(E.render).parameters)
+        self.assertEqual(list(inspect.signature(E.render).parameters), ["out", "e0_ms", "end_ms", "notes", "sha", "v1_sha", "label"])
         for env in ({}, OK_ENV):
             with mock.patch.dict(os.environ, env, clear=True):
                 with self.assertRaises(TypeError):
@@ -547,25 +550,33 @@ class RenderStatusCannotBeForged(unittest.TestCase):
                 with self.assertRaises(TypeError):
                     self.call(official=True)
 
-    def test_outside_the_official_context_a_report_needs_a_label_and_says_false(self):
+    def test_the_public_formatter_never_says_true_not_even_inside_the_official_environment(self):
         wf = "/.github/workflows/run-trend-eval.yml@refs/heads/main"
-        for env in ({}, dict(OK_ENV, GITHUB_REPOSITORY=FORK, GITHUB_WORKFLOW_REF=FORK + wf), dict(OK_ENV, GITHUB_REF="refs/heads/research/trend-setup-2026-11-20"), dict(OK_ENV, GITHUB_ACTIONS="false")):
+        for env in ({}, OK_ENV, dict(OK_ENV, GITHUB_REPOSITORY=FORK, GITHUB_WORKFLOW_REF=FORK + wf), dict(OK_ENV, GITHUB_REF="refs/heads/research/trend-setup-2026-11-20")):
             with mock.patch.dict(os.environ, env, clear=True):
-                for bad in ("", "   ", None):
+                txt = self.call(label="REHEARSAL")
+                self.assertIn("official run: False", txt, str(env))
+                self.assertNotIn("official run: True", txt, str(env))
+                self.assertTrue(txt.startswith("**REHEARSAL**"))
+                for bad in ("", "   ", None):  # an unlabeled report is refused by the public formatter in every environment, the official one included
                     with self.assertRaises(ValueError, msg=str(env)):
                         self.call(label=bad)
                 with self.assertRaises(ValueError):
                     self.call()
-                txt = self.call(label="REHEARSAL")
-                self.assertIn("official run: False", txt)
-                self.assertNotIn("official run: True", txt)
-                self.assertTrue(txt.startswith("**REHEARSAL**"))
 
-    def test_inside_the_official_context_only_an_unlabeled_report_is_official(self):
-        with mock.patch.dict(os.environ, OK_ENV, clear=True):
-            self.assertIn("official run: True", self.call())
-            self.assertIn("official run: False", self.call(label="REHEARSAL"))
-            self.assertNotIn("official run: True", self.call(label="REHEARSAL"))
+    def test_the_internal_formatter_enforces_official_xor_label(self):
+        self.assertIn("official run: True", self.internal("", True))
+        self.assertIn("official run: False", self.internal("REHEARSAL", False))
+        self.assertNotIn("REHEARSAL", self.internal("  ", True))
+        for label, official in (("REHEARSAL", True), ("", False), ("   ", False), (None, False)):
+            with self.assertRaises(ValueError, msg=f"{label!r} {official}"):
+                self.internal(label, official)
+
+    def test_nothing_but_main_calls_the_internal_formatter(self):
+        src = (E.HERE / "evaluate_trend_steps.py").read_text(encoding="utf-8")
+        self.assertEqual(src.count("_render_report("), 3, "its definition, the one call in render() (official=False) and the one call in main()")
+        self.assertEqual(src.count("official=False)"), 1)
+        self.assertEqual(src.count("label=label, official=official)"), 1)
 
 
 class RenderInconclusive(unittest.TestCase):

@@ -9,7 +9,7 @@ OFFICIAL RUN. Every evaluation first checks, and stops on any mismatch: the nump
 CODE_SHA256_EVAL.txt; the E0 file (exactly four lines, ends equal to the preregistered month rule); and, after loading, that ALL 26 coins of the fixed universe loaded (a run with fewer is an
 infrastructure failure, never an evaluation). A run is OFFICIAL only if (1) it reads specs/trend-setup/E0.txt (and, for step 2, specs/trend-setup/D_MIN.txt) and (2) it runs inside the GitHub workflow
 run-trend-eval.yml of the repository aminshahsaheb/btc-signal-lab on refs/heads/main (GITHUB_ACTIONS, GITHUB_REPOSITORY, GITHUB_REF and the full GITHUB_WORKFLOW_REF say so; a fork's main does not
-pass); this is a guard against accident and against a normal run in a fork, not against someone who forges the environment, which the reviewer checks in the workflow log. An official run refuses --label; any other run is a rehearsal and is refused unless it carries --label (the report starts with it). The report formatter render() takes no official argument: it derives the status line from the same environment check and refuses a report without a label outside the official context, so a direct call cannot print `official run: True`. An official step 2 also requires
+pass); this is a guard against accident and against a normal run in a fork, not against someone who forges the environment, which the reviewer checks in the workflow log. An official run refuses --label; any other run is a rehearsal and is refused unless it carries --label (the report starts with it). The public report formatter render() can never produce an official report: it needs a label and always prints `official run: False`; only main(), after every check above, uses the internal formatter that can print `official run: True`. An official step 2 also requires
 D_MIN.txt to equal the number registered in the preregistration (the line D_MIN_REGISTERED=). The evaluator cannot prove that E0.txt equals the pull-request merge time: the reviewer checks that.
 
 UNPROVEN. Tests are synthetic and by the author of this code; no independent review yet.
@@ -336,12 +336,17 @@ def code_sha256() -> str:
 
 
 def render(out: dict, e0_ms: int, end_ms: int, notes: list, sha: str, v1_sha: str, label: str = "") -> str:
-    """Format the report. There is no `official` argument (sixth review P2): the status line is derived here from the same environment check that main() uses, and a report without a rehearsal label is
-    refused outside the official context, so a direct call can never print `official run: True` by itself."""
+    """Public formatter: it can never produce an official report, whatever the environment says (sixth and seventh review P2). It needs a rehearsal label and always prints `official run: False`.
+    The official status exists only in _render_report, which main() alone calls after every official check (files, hashes, universe, context). Python has no private functions: this separates the validated
+    path from the public formatter by structure and by test, not against someone who edits the code."""
+    return _render_report(out, e0_ms, end_ms, notes, sha, v1_sha, label, official=False)
+
+
+def _render_report(out: dict, e0_ms: int, end_ms: int, notes: list, sha: str, v1_sha: str, label: str, official: bool) -> str:
+    """Internal; only main() calls it with official=True. A report is either official (no label) or a rehearsal (a non-blank label), never both and never neither."""
     label = (label or "").strip()
-    official = is_official_context() and not label
-    if not label and not official:
-        raise ValueError("a report without a rehearsal label can only be produced inside the official workflow (repository, workflow and ref checked); pass a label for any other run")
+    if bool(official) == bool(label):
+        raise ValueError("a report is either official (no label) or a rehearsal (a non-blank label), never both and never neither")
     f = lambda x, p=3: "n/a" if x is None or (isinstance(x, float) and not math.isfinite(x)) else f"{x:+.{p}f}"
     L = ([f"**{label}**", ""] if label else []) + [f"# Trend Setup v1: preregistered Step {out['step']} evaluation ({VERSION})", "",
          "**UNPROVEN. Paper record under fixed cost assumptions (0.08% per side); no measured KCEX fills. The verdict below is the preregistered one and nothing more.**", "",
@@ -449,7 +454,7 @@ def main(argv):
     out["official"], out["frozen_sha256"] = official, frozen
     outdir = Path(opts.get("--out", "evaluate_trend_out"))
     outdir.mkdir(parents=True, exist_ok=True)
-    txt = render(out, e0, end, notes, frozen["evaluate_trend_steps.py"], frozen["trendsetup_v1.py"], label=label)
+    txt = _render_report(out, e0, end, notes, frozen["evaluate_trend_steps.py"], frozen["trendsetup_v1.py"], label=label, official=official)
     (outdir / f"eval_{cmd}.md").write_text(txt, encoding="utf-8")
     (outdir / f"eval_{cmd}.json").write_text(json.dumps(_jsonable(out), indent=1), encoding="utf-8")
     print(txt)
