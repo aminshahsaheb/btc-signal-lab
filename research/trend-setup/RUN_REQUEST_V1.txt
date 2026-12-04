@@ -1,0 +1,9 @@
+Trend Setup v1 snapshot requests. Touch this file to run .github/workflows/run-trend-setup-v1.yml (table now; paper track only after specs/trend-setup/E0.txt exists).
+requested: 2026-11-30 (first v1 table, same frozen v1 code; a snapshot, not evidence).
+requested: 2026-11-30 (second draft after the second review: gap state, exact E0, fixed denominator; v1 hash f578b1db; a snapshot, not evidence).
+requested: 2026-12-01 (third draft: exchange close-time check, exposure and entries, evaluator rehearsal on a past window; v1 hash a29bd47a; a snapshot and a plumbing check, not evidence).
+requested: 2026-12-02 (fourth draft after the third review: table with E0, unpriced and thin days counted honestly, valid open kept, 100% coverage; v1 hash 91dc1313, evaluator hash c244e08f; a snapshot and a plumbing check on a past window, not evidence).
+requested: 2026-12-02 (fifth draft after the fourth review: official run only from main, all 26 coins required, flag contradictions refused, v1 data hash; v1 hash d6c096c5, evaluator hash 2dbc13f4; a snapshot and a plumbing check on a past window, not evidence).
+requested: 2026-12-03 (sixth draft after the fifth review: repository identity of an official run, full data digest in the evaluator report, D_min 0.30 written; v1 hash c2289ef1, evaluator hash bd4bf5e4; a snapshot and a plumbing check on a past window, not evidence).
+requested: 2026-12-04 (seventh draft after the sixth review: the report formatter takes no official argument; v1 hash c2289ef1 unchanged, evaluator hash 3f8c43ad; a snapshot and a plumbing check on a past window, not evidence).
+requested: 2026-12-04 (eighth draft after the seventh review: the public report formatter can never produce an official report; v1 hash c2289ef1 unchanged, evaluator hash d2a024f0; a snapshot and a plumbing check on a past window, not evidence).

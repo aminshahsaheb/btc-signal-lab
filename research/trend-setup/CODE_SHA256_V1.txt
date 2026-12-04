@@ -1,0 +1,2 @@
+e5e17e3de5d8ed36b33712726cfe81256a0ee7ec8ad66cf87f2885fd3fc2bc6f  trendsetup.py
+c2289ef185cd2d75b09b43d3e7b239cb244e1f2b92cdfa23379c731740e9b9dd  trendsetup_v1.py

@@ -1,0 +1,85 @@
+name: Trend Setup v1 OFFICIAL evaluation (preregistered Step 2 or Step 3)
+# The only official route to a Step 2 or Step 3 verdict (specs/trend-setup/PREREG_TREND_STEPS_v1.md). Started by hand (workflow_dispatch) from main, after
+# specs/trend-setup/E0.txt and specs/trend-setup/D_MIN.txt have been committed and the chosen window has closed. It refuses to run if a frozen file, the numpy version
+# or an input file does not match; a window that has not closed is refused by the evaluator. It evaluates nothing else and has no tunable input except the choice of step.
+# UNPROVEN: paper record under fixed cost assumptions; the verdict is the preregistered one and nothing more.
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: 'Which preregistered evaluation to run'
+        required: true
+        type: choice
+        options:
+          - step2-12
+          - step2-24
+          - step3
+permissions:
+  contents: read
+concurrency:
+  group: trend-eval-official
+  cancel-in-progress: false
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Official runs happen in this repository, on main only
+        run: |
+          if [ "$GITHUB_REPOSITORY" != "aminshahsaheb/btc-signal-lab" ]; then
+            echo "The official evaluation runs only in aminshahsaheb/btc-signal-lab (this run is in ${GITHUB_REPOSITORY}). A run in a fork is never official."
+            exit 1
+          fi
+          if [ "$GITHUB_WORKFLOW_REF" != "aminshahsaheb/btc-signal-lab/.github/workflows/run-trend-eval.yml@refs/heads/main" ]; then
+            echo "The official evaluation runs only from the workflow aminshahsaheb/btc-signal-lab/.github/workflows/run-trend-eval.yml@refs/heads/main (this run is ${GITHUB_WORKFLOW_REF})."
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "The official evaluation runs only from refs/heads/main (this run is on ${GITHUB_REF}). Re-run it with the branch main."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned numpy (the bootstrap stream is defined for this version only)
+        run: python -m pip install numpy==2.5.3
+      - name: Official inputs exist and are committed on this ref
+        run: |
+          test -f specs/trend-setup/E0.txt
+          test -f specs/trend-setup/D_MIN.txt
+          echo "commit ${GITHUB_SHA}"; echo "ref ${GITHUB_REF}"
+          cat specs/trend-setup/E0.txt specs/trend-setup/D_MIN.txt
+      - name: Frozen code hashes match the hash files and the preregistration
+        run: |
+          (cd research/trend-setup && sha256sum -c CODE_SHA256_V1.txt && sha256sum -c CODE_SHA256_EVAL.txt)
+          for h in $(cut -d' ' -f1 research/trend-setup/CODE_SHA256_V1.txt research/trend-setup/CODE_SHA256_EVAL.txt); do
+            grep -q "$h" specs/trend-setup/PREREG_TREND_STEPS_v1.md
+          done
+      - name: Synthetic tests must pass first (no network)
+        run: |
+          python -I -B research/trend-setup/test_trendsetup.py
+          python -I -B research/trend-setup/test_trendsetup_v1.py
+          python -I -B research/trend-setup/test_evaluate_trend_steps.py
+      - name: Official evaluation
+        env:
+          STEP: ${{ inputs.step }}
+        run: |
+          case "$STEP" in
+            step2-12) ARGS="step2 --window 12 --d-min-file specs/trend-setup/D_MIN.txt" ;;
+            step2-24) ARGS="step2 --window 24 --d-min-file specs/trend-setup/D_MIN.txt" ;;
+            step3)    ARGS="step3" ;;
+            *) echo "unknown step"; exit 1 ;;
+          esac
+          python -I -B research/trend-setup/evaluate_trend_steps.py $ARGS --e0-file specs/trend-setup/E0.txt --out eval_official_out
+      - name: Step summary
+        if: always()
+        run: |
+          echo "commit ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+          for f in eval_official_out/eval_step2.md eval_official_out/eval_step3.md; do if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trend-eval-official-${{ inputs.step }}
+          path: eval_official_out/
+          retention-days: 90
