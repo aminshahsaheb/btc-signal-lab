@@ -2,7 +2,7 @@
 
 **A public, evidence-first research workspace for Bitcoin market-movement timing, directional hypotheses, risk controls, and forward validation.**
 
-> **Research status (the dated, authoritative version is [`docs/STATUS.md`](docs/STATUS.md)):** No strategy is established as profitable or independently validated. D-LIQ remains **DRAFT / NOT LOCKED**; the synthetic `r4-draft` code package is in the tree but has had no independent review, is not r3.1, and is not a lock candidate. No collector, T0, probe, or market-outcome scoring is authorised. Forward Journal r7 remains **DRAFT / NOT LOCKED**; D25 is not satisfied. Move-Odds v0.1.2 and Risk-First v0.3.1 have not been compiled in TradingView. See the [master checklist](docs/ROADMAP.md) and the [documentation index](docs/INDEX.md).
+> **Research status (the dated, authoritative version is [`docs/STATUS.md`](docs/STATUS.md)):** No strategy is established as profitable or independently validated. D-LIQ remains **DRAFT / NOT LOCKED**; the synthetic `r4-draft` code package is in the tree but has had no independent review, is not r3.1, and is not a lock candidate. No collector, T0, probe, or market-outcome scoring is authorised. Forward Journal r7 remains **DRAFT / NOT LOCKED**; D25 is not satisfied. Move-Odds v0.1.2 and Risk-First v0.3.1 have not been compiled in TradingView. **Trend Setup v1** (a long-or-flat multi-coin trend filter) is preregistered with E0 = 2026-12-04T11:03:16Z; its first official evaluation is not before 2027-12-04; it is UNPROVEN, and Setup Lab, Search Lab and Zero-Pip have produced no candidate (see [the evidence ledger](docs/EVIDENCE_LEDGER.md)). See the [master checklist](docs/ROADMAP.md) and the [documentation index](docs/INDEX.md).
 
 ## Why this repository exists
 
@@ -13,6 +13,7 @@ The research now has distinct components that need separate versioning, reproduc
 | **Move-Odds** | When is a large BTC move more likely? | Historical research artifact; Pine v0.1.2 package included | Direction, profitability, or live correctness |
 | **D-LIQ snapshot hypothesis** | Does the direction of delivered liquidation snapshots predict continuation over the next four hours? | Supplied r3 package reviewed; DRAFT / NOT LOCKED; see Issues #4/#5 | A valid Long/Short edge |
 | **Risk-First Helper** | Does a proposed trade plan respect configured risk checks? | Manual Pine checklist; v0.3.1 source included | Directional edge, automatic execution, or realised risk |
+| **Trend Setup v0 / v1** | Does a long-or-flat multi-coin trend filter cut drawdown against raw buy-and-hold and earn a net return over its own always-long volatility-scaled comparator? | v0 frozen; v1 and its Step 2/3 evaluation preregistered and registered (E0 2026-12-04T11:03:16Z); forward windows open; no verdict before 2027-12-04; UNPROVEN | A trading edge, future returns, or KCEX / Nobitex fills (paper costs are a fixed assumption) |
 | **Execution validation** | Does a research signal survive actual fees, spread, slippage, funding, and venue differences? | Not started | KCEX profitability |
 
 These components are not combined. A timing feature, a direction hypothesis, a risk checklist, and execution evidence answer different questions. No composite signal is permitted unless each component passes its own pre-defined gate and a new combination is preregistered independently.

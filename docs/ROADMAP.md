@@ -1,4 +1,4 @@
-# Roadmap — master checklist (2026-11-07)
+# Roadmap — master checklist (2026-11-07; Gate 4A and the register rows for Trend added 2026-12-05)
 
 This is the ordered, tickable plan. The current state and blockers are in [`STATUS.md`](STATUS.md); which document is the source of truth for what is in [`INDEX.md`](INDEX.md). This roadmap does not authorize live data collection, a probe, T0, or trading.
 
@@ -124,6 +124,20 @@ Current disposition: **DRAFT / NOT LOCKED / SPEC ONLY**. Tracking: Issue #8.
 - [ ] Do not reopen the closed MA/EMA/Ribbon families on the same historical data.
 - [ ] No edge or profitability claim from synthetic tests or historical discovery data.
 
+## Gate 4A — Trend Setup v1 forward record (preregistered; hypothesis TREND-V1)
+
+State and hashes: [`STATUS.md`](STATUS.md), [`EVIDENCE_LEDGER.md`](EVIDENCE_LEDGER.md), `reviews/2026-12-05-lab-status-snapshot.md`. Nothing here is a verdict; the programme is UNPROVEN.
+
+- [x] Preregistration, v1 code and evaluator merged: PR #45, merge commit `dd10a65`, `2026-12-04T11:03:16Z` (= E0); the merged version is the head `0a1b7b0` that the independent reviewer approved; CI green on the merge commit (v1 synthetic run 47321648718, source artifacts run 47321648786, v0 synthetic run 47321648895). Software checks only.
+- [x] E0 registered: PR #47, merge commit `51f731f`, `specs/trend-setup/E0.txt`; CI green (runs 47434663328, 47434663193); the reviewer's check of the four timestamps against GitHub is a relayed message (PASS, 2026-12-05).
+- [~] Status reconciliation `reviews/2026-12-05-trend-e0-prereg-status-reconciliation.md` (result REGISTERED; supersedes the stale DRAFT status line without editing the registered text) and the owner decision of 2026-12-05 on section 9 item 6 (strict INCONCLUSIVE, no imputation, no silent dropping): in the pull request that adds this line, not yet merged. Until it is merged, the reviewer's approval exists in this repository only as a relayed message (O merges; G reads).
+- [~] D_min analysis `reviews/2026-12-05-trend-dmin-analysis.md` and its tool `research/trend-setup/dmin_analysis.py`: same author, not independently reviewed. D_min stays 0.30.
+- [ ] D-TREND-REPORT-1: a separate, labelled diagnostic that lists every uncounted day with its asset and cause (the frozen evaluator reports counts by cause only), written and reviewed before 2027-12-04, outside the verdict path (C writes, G reviews).
+- [ ] Step 2 official run on or after 2027-12-04 through `run-trend-eval.yml` on `main` (O starts it, G reads the log); if INCONCLUSIVE only because the benchmark's drawdown is below D_min, one extension to 2028-12-04; a coverage failure is INCONCLUSIVE and closed.
+- [ ] Step 3 official run on or after 2029-12-04 (same route).
+- [!] Live record: needs capital (O) and the owner's written acceptance of the policy-A risk (preregistration section 8) before any real-money use of v1 sizing; no live profit claim from the paper record.
+- [ ] Descriptive snapshots of the forward track, if any, are labelled, give no verdict and are never used to stop, change or re-run anything (D-TREND-SNAP-1).
+
 ## Gate 5 — KCEX execution
 
 - [ ] Start only if a directional hypothesis passes its own frozen test.
@@ -149,6 +163,13 @@ A decision is open until the owner records it with a date. The column "Recommend
 | D-HOST-1 | Where can the collector / probe run and be reached, and which external anchor? | blocked | Needs the owner's access constraints and an explicit approval; no work possible before that. | blocked |
 | D-SPEC-1 | The independent replay was written from specification files three of which (`07_MESSAGE_CONTRACT_v1.md`, protocol section 4 and appendix B extracts) are NOT in the repository. | add them to the repo / keep them outside with hashes only | Without them nobody can repeat the clean-room exercise or check the message classification against its source text. Hashes are in `research/d-liq/g2-replay-draft/SPEC_INPUTS.txt`. Owner decides (they are the owner's own protocol files). | open |
 | D-REVIEW-1 | Codex is rate-limited until early December. Who is the independent reviewer? | GPT / a fresh-context agent / a human | GPT for the protocol and the recount, plus a fresh-context agent for the clean-room replay. Neither replaces a human third party before lock. | open |
+| D-TREND-1 | Section 9 item 6 of the Trend preregistration: a missing price on a held position makes the day UNPRICED and the whole window INCONCLUSIVE (strict). Owner confirmation was pending. | confirm / change (a change after E0 needs a new registration) | Confirm. | **done** — confirmed by the owner on 2026-12-05 (strict 100% coverage, no imputation, no silent dropping); recorded in `reviews/2026-12-05-trend-e0-prereg-status-reconciliation.md` |
+| D-VENUE-1 | Which venue is the target for real execution: KCEX (stated 2026-11-23 and named in the Trend preregistration) or Nobitex (named in the external planning document of 2026-12-05)? | KCEX / Nobitex / undecided | No cost measurement is started before this is decided; do not transfer a Binance or KCEX cost to another venue. | open — the owner did not answer on 2026-12-05; treated as undecided |
+| D-PR-46 | PR #46 (Zero-Pip Lab v2, Draft, NO_CANDIDATE, six rules FAIL) is outside `main`. | close as rejected / archive / merge for history | Independent review first, then record; its result closes only that family. Never merge on a green CI alone. | open |
+| D-TREND-REPORT-1 | The frozen evaluator reports uncounted days by cause, not each day with its asset and source (the owner asked for that in the final report). | write a separate labelled diagnostic / accept the counts and the data table | Write the diagnostic before 2027-12-04, review it, keep it out of the verdict path. | open |
+| D-TREND-SNAP-1 | Should labelled descriptive snapshots of the forward track be archived periodically? Nothing in the preregistration requires them. | none / at fixed dates | None until the owner asks; a snapshot never gives a verdict or triggers a change (no peeking). | open |
+| D-CLEAN-1 | Remote branches: 44 including `main` (see the snapshot record). Merged ones, including `research/trend-setup-2026-11-20` and `research/trend-setup-e0`, can go; `research/trend-setup-dmin-analysis` can go once its script is on `main`; the abandoned branches and the engine repository's orphan branch need a decision. | run the owner's cleanup script / delete in the GitHub Branches page / keep | Delete merged branches; decide the rest one by one. This session cannot delete branches (proxy refusal). | open (O) |
+| D-RECOVERY-1 | A future independent Data Recovery Policy (alternative sources for missing data). Owner note of 2026-12-05. | none now / design for a future version | Only as a new version, preregistered before that version's E0 (source, selection rules, price and time discrepancy controls); never added to Trend Setup v1; never used to lower the coverage criterion. | noted, not started |
 
 ## Closure rules
 
