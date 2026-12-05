@@ -32,6 +32,7 @@ It is checked by `scripts/check_docs.py` (every top-level file under the reposit
 | `docs/INDEX.md` | LIVING | This page. |
 | `docs/STATUS.md` | LIVING | **Single source of truth for current state and blockers.** |
 | `docs/ROADMAP.md` | LIVING | **Master checklist with evidence and owner decisions.** |
+| `docs/EVIDENCE_LEDGER.md` | LIVING | One row per hypothesis or study: frozen text, code hash, run, verdict, independent review, limits. |
 | `docs/RESEARCH_RULES.md` | LIVING | The ten research rules. |
 | `docs/DATA_POLICY.md` | LIVING | What data and artifacts are included or excluded. |
 | `docs/PUBLISHING.md` | LIVING | Public visibility safeguards and verification commands. |
