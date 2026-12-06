@@ -1,10 +1,10 @@
-# Trend Setup v1: E0 and preregistration status — 2026-12-05
+# Trend Setup v1: E0 and preregistration status — 2026-12-05 (decision added 2026-12-06)
 
-**Result: `REGISTRATION_STATUS = UNRESOLVED` and `OFFICIAL_EVALUATION = NOT_AUTHORIZED` until an independent reviewer decides the question in section 1.** This is a temporary, conservative label, not a verdict. This record changes no rule, no number, no hash and no window, and it does not choose between the possible outcomes (section 6).
+**Decision (independent reviewer GPT, relayed by the owner on 2026-12-06 at 04:06 Tehran = 00:36Z): OUTCOME B.** `D-E0-CHRONO-1 = OUTCOME_B`; **`REGISTRATION_STATUS = NOT_REGISTERED_AT_E0`**; `OFFICIAL_EVALUATION = NOT_AUTHORIZED`. The registration of Trend Setup v1 was not complete at E0 (`2026-12-04T11:03:16Z`). That E0 stays in the repository as a historical registration attempt and is not the confirmatory start. This concerns the temporal validity of the start of the test; it is not a defect found in the code, and the frozen rule, its hashes, `PR #45`, `PR #47` and the original text are all preserved. A new registration version of the same frozen rule is being prepared (section 6). Nothing here claims an edge: UNPROVEN.
 
-**Correction note.** The first version of this record (pull request #48, commit `4b044a9`) said `REGISTERED`. That was too strong. It showed that all three registration conditions are met *today*; it did not show that condition (b) was met *at E0*, and its own table dated the owner's decision on item 6 after E0. The wording is withdrawn. The facts below were already in that version; what changes is the conclusion drawn from them.
+**Correction note.** The first version of this record (pull request #48, commit `4b044a9`) said `REGISTERED`. That was too strong: it showed that all three registration conditions are met *today*, not that condition (b) was met *at E0*. The second version (commit `977ef9c`) withdrew it and labelled the status `UNRESOLVED` while the question was open. The reviewer has now decided it.
 
-**خلاصه‌ی فارسی:** سه شرط ثبت (تأیید ارزیاب مستقل، تعیین تکلیف مالک، ادغام در main) امروز هر سه برقرار است، ولی تأیید صریح مالک دربارهٔ بند ۶ حدود ۱۱ ساعت و ۳۸ دقیقه بعد از E0 داده شده، و متن پیش‌ثبت خودش بند ۶ را «the owner to confirm» نوشته بود. این‌که شرط (ب) در لحظهٔ E0 برقرار بود یا نه، سؤالی است که نویسندهٔ کد پاسخ نمی‌دهد؛ ارزیاب مستقل باید از روی همین رکورد تصمیم بگیرد. تا آن موقع: وضعیت ثبت = UNRESOLVED، اجرای رسمی = مجاز نیست (و پیش از 2027-12-05 هم عملاً ممکن نیست). E0، D_MIN، کد و پنجره‌ها دست‌نخورده‌اند. وضعیت همچنان UNPROVEN است.
+**خلاصه‌ی فارسی:** ارزیاب مستقل (GPT) نتیجهٔ **B** را اعلام کرد: ثبت Trend v1 در لحظهٔ E0 کامل نبود (تأیید صریح مالک دربارهٔ بند ۶ حدود ۱۱ ساعت و ۳۸ دقیقه بعد از E0 آمده و متن پیش‌ثبت آن را «the owner to confirm» نوشته بود). وضعیت: `NOT_REGISTERED_AT_E0`؛ اجرای رسمی مجاز نیست. E0 اول به‌عنوان تلاش ثبت تاریخی می‌ماند و شروع آزمون تأییدی نیست. این به‌معنی خرابی کد یا بی‌ارزش‌بودن داده نیست؛ مسئله فقط اعتبار زمانی شروع آزمون است. قاعدهٔ فریزشده، hashها، PR #45 و #47 و متن اصلی دست‌نخورده می‌مانند و یک نسخهٔ ثبت جدید (REG2) از **همان قاعده** آماده می‌شود. وضعیت همچنان UNPROVEN است.
 
 Written by the implementation lead (Claude), who is also the author of the code under review and of the pre-merge instructions quoted in section 4. Nothing here is self-certified. The reviewer's messages reached the author through the owner and were not stored in this repository before today; only their verdict lines are quoted. Times marked *(session)* come from the author's session record, not from GitHub. Read 2026-12-05 from GitHub (`main` = `51f731f1fda5f4178268f679d62c685b0ed8502f`).
 
@@ -100,16 +100,41 @@ An independent Data Recovery Policy could use alternative sources to fill missin
 
 ## 5. Stale text in the registered document (left as written)
 
-The registered text is not edited after E0 (its section 5: no change after E0). These sentences were true when written and are not the current state: the status line (`DRAFT`); section 7 ("this eighth draft is not yet reviewed"); section 9 item 3 ("awaiting the reviewer"); section 9 items 1 and 5 ("the owner can still change it before the merge": the merge has happened, so D_min is fixed); section 9 item 6 ("the owner to confirm": see section 4). Whether this record may *supersede* the status line is part of the question in section 6, not something this record asserts.
+The registered text is not edited after E0 (its section 5: no change after E0). These sentences were true when written and are not the current state: the status line (`DRAFT`); section 7 ("this eighth draft is not yet reviewed"); section 9 item 3 ("awaiting the reviewer"); section 9 items 1 and 5 ("the owner can still change it before the merge": the merge has happened, so D_min is fixed); section 9 item 6 ("the owner to confirm": see section 4). Under outcome B this record does **not** supersede the status line as a registration: the old text keeps its DRAFT status as the record of the first attempt, and a new version will carry its own status.
 
-## 6. Possible outcomes (for the independent reviewer; the author does not choose)
+## 6. Outcomes, the decision, and what follows
 
-- **A.** The reviewer finds that all conditions were already satisfied before E0. Then the reasoning is recorded, independent approval is requested for that record, every frozen file stays unchanged, and the work continues under the registered protocol.
-- **B.** The reviewer finds that a condition was incomplete at E0. Then the registered version is preserved and its history is not rewritten; a new preregistration version is prepared with every rule and code hash recorded; a new E0 is set only after the conditions are met; the owner approves before any merge.
+The two outcomes that were possible:
 
-Facts the reviewer may want for B, without a recommendation: the code, universe, cost, windows rule and evaluator are not at issue in this question; a new E0 moves the three window ends by the number of days between the two E0s; the paper record can be recomputed from public data for any E0; the evaluator reads `E0.txt` and checks hashes of code, so the consequences for the pinned hashes and the official workflow need a reviewer's check before anything is touched.
+- **A.** All conditions were already satisfied before E0: the reasoning is recorded, every frozen file stays unchanged, the work continues under the registered protocol.
+- **B.** A condition was incomplete at E0: the registered version is preserved and its history is not rewritten; a new preregistration version is prepared with every rule and code hash recorded; a new E0 is set only after the conditions are met; the owner approves before any merge.
 
-Until a decision: `REGISTRATION_STATUS = UNRESOLVED`, `OFFICIAL_EVALUATION = NOT_AUTHORIZED`. This costs nothing now: the frozen evaluator refuses to evaluate before the day after a window's end has closed (earliest official Step 2 run `2027-12-05T00:00:00Z`; static read of lines 441 to 443, see the audit).
+**Decision: B** (reviewer's message relayed by the owner, 2026-12-06). Verdict lines, quoted:
+
+> Final decision: OUTCOME B.
+> The evidence does not support that all registration conditions were satisfied at the original E0.
+> `D-E0-CHRONO-1 = OUTCOME_B` / `REGISTRATION_STATUS = NOT_REGISTERED_AT_E0` / `OFFICIAL_EVALUATION = NOT_AUTHORIZED`
+
+Reasons the reviewer gave, in the author's words: the preregistration says section 9 item 6 is still "the owner to confirm"; the owner's explicit decision was recorded at `2026-12-04T22:41:54Z`, E0 was `2026-12-04T11:03:16Z`; the general delegation of 2026-12-02 does not show that this specific decision was settled before E0; the pre-merge instruction asked for confirmation of D_MIN and not of item 6; the strict rule having been written and accepted by the reviewer does not satisfy the separate owner-confirmation condition. The reviewer also stated that this does not mean the Trend code is broken or that the days observed are worthless.
+
+What follows (the reviewer's required actions, summarised; the full list is in the owner's relay):
+
+1. Preserve PR #45, PR #47, the original preregistration, the original E0 and every original hash; rewrite no history.
+2. Record this decision in PR #48 and do not claim that the first registration was valid (done by this version).
+3. Keep the original E0 as a historical registration attempt; never use it as the confirmatory start. Days between the two E0s can only be descriptive.
+4. Prepare a new registration package for the **same frozen Trend v1 strategy**, identified as a new registration version (working name `TREND-V1-REG2`), not as a new trading strategy.
+5. Before its merge, record all owner decisions explicitly, in particular strict 100% coverage, no imputation, no silent dropping, INCONCLUSIVE on every required unpriced day.
+6. Keep D_MIN at 0.30 unless the owner separately decides otherwise; do not optimise it with the historical D_min analysis.
+7. Keep the strategy code hash. If evaluator or workflow references must change, create separately versioned evaluator and workflow files with new hashes; do not overwrite the frozen v1 evaluator or preregistration.
+8. Create a new versioned E0 file only after the new preregistration is approved and merged; compute every window end from its exact merge time.
+9. Make sure the old official workflow cannot accidentally produce an official result for the invalid attempt.
+10. Keep the missing-day diagnostic separate from the official evaluator and verdict path.
+11. Review the D_min analysis independently before any claim rests on it.
+12. Do not re-run Zero-Pip v2 scoring; continue its static review only.
+13. Continue public open-interest and long/short source research and storage design without a directional hypothesis.
+14. Do not touch `btc-decision-engine`.
+
+The reviewer asked that the evidence record be updated first and that the exact proposed file changes, version dependencies, test plan and new-E0 procedure be provided **for review before anything is built**. That proposal is a separate document handed to the reviewer (`2026-12-06 REG2 plan`); it is not implemented, and nothing is merged. PR #48 and any registration pull request wait for the owner's approval.
 
 ## 7. D_min analysis (research only, after E0)
 
@@ -118,8 +143,8 @@ At the owner's request a descriptive analysis of the Step 2 benchmark drawdown w
 ## 8. What this record does not claim
 
 - It does not claim that Trend Setup v1 has an edge. Status: UNPROVEN.
-- It does not claim that the preregistration was valid at E0, and it does not claim that it was not (section 6).
-- It does not authorise an official evaluation. Only the manual workflow `run-trend-eval.yml` on `main` can produce one, after a window has closed and after the question above is decided.
-- It does not change E0, `D_MIN.txt`, the 26-coin universe, the cost of 0.08% per side, policy A, the data hash, the strategy code, the coverage rule or the bootstrap.
+- It does not claim that the first registration was valid: the reviewer decided it was not complete at E0 (section 6).
+- It does not authorise an official evaluation. No official evaluation can come from the first attempt; a future one needs the new registration, its own E0 and its own official workflow, after a window has closed.
+- It does not change `E0.txt` (kept as a historical attempt), `D_MIN.txt`, the 26-coin universe, the cost of 0.08% per side, policy A, the data hash, the strategy code, the coverage rule or the bootstrap.
 - It does not make the paper record a KCEX or Nobitex record: costs are fixed assumptions on Binance daily data; the live record does not exist (no capital).
 - Peeking rule: any descriptive snapshot of the forward track is labelled, produces no verdict and must not be used to stop, change or re-run anything (section 5 of the preregistration).

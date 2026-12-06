@@ -55,7 +55,7 @@ Questions the independent review must decide (none is decided here): whether v2 
 
 ## 5. Corrections to earlier wording, made in this pull request
 
-- Trend registration: `REGISTERED` is withdrawn; the status is `UNRESOLVED` pending an independent decision (`2026-12-05-trend-e0-prereg-status-reconciliation.md`, with its correction note).
+- Trend registration: `REGISTERED` is withdrawn. `UNRESOLVED` (second version) was replaced on 2026-12-06 by the reviewer's decision, outcome B: `NOT_REGISTERED_AT_E0` (`2026-12-05-trend-e0-prereg-status-reconciliation.md`, with its correction note).
 - Earliest official run: `2027-12-05`, not `2027-12-04` (section 3).
 - `D-VENUE-1`: `DEFERRED_NO_CAPITAL` (the owner has no capital; no venue choice or venue-cost work is needed or started). It was recorded as "open, treated as undecided" in the first version of this pull request.
 - PR #46 is not mergeable as it stands (section 1).
@@ -86,10 +86,11 @@ Owner roles: C = lab lead (writes), G = independent reviewer (GPT), O = owner (d
 | ID | Pri | Depends on | Who | Acceptance | State | Evidence |
 |---|---|---|---|---|---|---|
 | LAB-000 audit | P0 | none | C | this record merged; claims checked | in PR #48 | this file |
-| LAB-010 (PR-A) E0 chronology and D_min review | P0 | LAB-000 | G decides, O approves | reviewer answers the five questions in the review package; if outcome B, a new preregistration version (new E0 only after its conditions) | open, `D-E0-CHRONO-1`; review package prepared for the reviewer | reconciliation record |
+| LAB-010 (PR-A) E0 chronology and D_min review | P0 | LAB-000 | G decides, O approves | decided 2026-12-06: outcome B; D_min review still open | chronology decided (B); D_min analysis independent review open | reconciliation record |
+| LAB-120 (`D-REG2-1`) TREND-V1-REG2 registration | P0 | LAB-010 | C plans and builds, G reviews, O decides and merges | plan reviewed first; then separately versioned evaluator, workflow and preregistration files with new hashes, strategy hash unchanged, old official workflow blocked, owner decisions recorded before merge, new E0 file only after the merge | plan being written for the reviewer; not implemented | reconciliation record section 6 |
 | LAB-020 (PR-B) Zero-Pip v2 independent review and disposition | P0 | none | G reviews, C documents, O decides | review delivered; one of: close and archive / keep open / documentation fix; results preserved; no re-run | fact sheet done (section 4); review open, `D-PR-46` | section 4 |
 | LAB-030 Trend source-integrity report | P0 | LAB-010 | C, G reads | hashes of frozen files recorded (done, section 2); guard read (done, section 3); a pin of the `E0.txt` value (and a required review for `specs/trend-setup/`) proposed to the owner (needs a ruleset or required-check change) | partly done (static) | sections 2 and 3 |
-| LAB-040 (PR-C) missing-data diagnostic, `D-TREND-REPORT-1` | P1 | LAB-010 outcome | C writes, G reviews | `research/trend-setup/trend_missing_data_diagnostic.py` lists every uncounted day with asset, source, cause, effect on the rule and on each comparator, source data hash; table and machine-readable file; every output labelled DIAGNOSTIC ONLY; tests for every cause, several assets on one day, zero-exposure vs positive-exposure asset, each comparator, duplicates, timezone boundaries, early-closed candles, and a test that it cannot act as an official run; the frozen evaluator stays untouched; target before 2027-12-05 | design only (below), not started | none yet |
+| LAB-040 (PR-C) missing-data diagnostic, `D-TREND-REPORT-1` | P1 | none (separate from registration) | C writes, G reviews | `research/trend-setup/trend_missing_data_diagnostic.py` lists every uncounted day with asset, source, cause, effect on the rule and on each comparator, source data hash; table and machine-readable file; every output labelled DIAGNOSTIC ONLY; tests for every cause, several assets on one day, zero-exposure vs positive-exposure asset, each comparator, duplicates, timezone boundaries, early-closed candles, and a test that it cannot act as an official run; the frozen evaluator stays untouched; kept separate from the official evaluator and verdict path; target before any official run | design only (below), not started | none yet |
 | DATA-001 (PR-D) exact OI and long/short endpoints | P1 | none | C, G reviews | table of provider, endpoint, instrument, metric definition, event vs receive time, frequency, historical range, missing, duplicate and delay rates, rate limit, restrictions, decision ACCEPT / REJECT / INCONCLUSIVE; measured, not assumed | not started; this session cannot reach exchange endpoints (HTTP failure to OKX, Binance Futures and Coinbase from the sandbox), so it needs a read-only probe in Actions | none yet |
 | DATA-002 source quality | P1 | DATA-001 | C | actual update interval and missing rate per source; no 5-minute claim before it is measured | not started | none yet |
 | DATA-003 (PR-E) storage and retention design | P1 | DATA-002 | C writes, O decides data rights, G reviews | four layers (raw, normalised, quality, metadata); small free design; `DATA_POLICY.md` unchanged without review | not started | none yet |
@@ -104,7 +105,7 @@ Owner roles: C = lab lead (writes), G = independent reviewer (GPT), O = owner (d
 | LAB-070 Move-Odds and Risk-First verification packages | P3 | O runs the TradingView check | C prepares | test instructions and evidence requirements; no compile claim without direct evidence | not started | none yet |
 | LAB-080 D-LIQ and Forward Journal r7 | HOLD | none | C | status kept DRAFT / NOT LOCKED; only safe provenance and audit work; no collector, T0 or live test | HOLD | `ROADMAP.md` Gates 2 and 3 |
 | LAB-090 Trend forward monitoring | P0 | LAB-010 | C | frozen rules kept; descriptive snapshots only on the owner's request, labelled, no verdict | waiting | `ROADMAP.md` Gate 4A |
-| LAB-100 official evaluations | wait | LAB-010, LAB-040 | O starts, G reads | official workflow only, after a window closes and the evaluator accepts (earliest `2027-12-05`) | NOT AUTHORIZED until `D-E0-CHRONO-1` is decided | section 3 |
+| LAB-100 official evaluations | wait | LAB-120 | O starts, G reads | official workflow of the new registration version only, after its window closes and its evaluator accepts | **NOT AUTHORIZED** (attempt-1 windows cannot give an official result) | section 3 |
 | LAB-110 execution economics | deferred | owner capital | O reopens `D-VENUE-1` | none now | `DEFERRED_NO_CAPITAL` | `ROADMAP.md` |
 | README_FA | P3 | none | C | the Persian README mirrors the new status; it has no Trend entry today | not started (separate docs change) | none yet |
 
@@ -117,3 +118,13 @@ Owner roles: C = lab lead (writes), G = independent reviewer (GPT), O = owner (d
 - PR #46 was not merged or closed; D-LIQ, Forward Journal r7, Move-Odds and Risk-First were not touched; the Engine repository was not touched.
 - No exchange endpoint was tested (the sandbox cannot reach them); no venue, cost or credential work was done.
 - The ruleset was re-read but not changed; repository visibility and secrets screening were not re-audited.
+
+## 9. Update 2026-12-06: the reviewer's decision on the E0 chronology
+
+The independent reviewer (GPT; message relayed by the owner at 04:06 Tehran) decided **outcome B**: `D-E0-CHRONO-1 = OUTCOME_B`, `REGISTRATION_STATUS = NOT_REGISTERED_AT_E0`, `OFFICIAL_EVALUATION = NOT_AUTHORIZED`. Consequences for this audit:
+
+- Section 3 (official-run guard): the guard still exists in the frozen evaluator, but for the first attempt it is not enough; the old workflow `run-trend-eval.yml` must also be blocked so that it cannot give an official result for windows counted from the old E0. This is part of the REG2 plan, not yet done.
+- Section 2 (frozen files): unchanged and still true; the decision concerns the temporal validity of the start, not the code. The strategy hash must stay the same in any new registration version.
+- Section 7 (backlog): LAB-010 is decided; LAB-120 (the REG2 registration) is added; LAB-040 no longer depends on the registration outcome and stays outside the verdict path; LAB-100 is not authorised.
+- Not changed by the decision, and still outstanding: the independent review of the D_min analysis; the static review of Zero-Pip v2 (no re-scoring); public open-interest and long/short research and storage design without a directional hypothesis; the Engine repository stays untouched.
+- Nothing was merged. PR #48 and every registration pull request wait for the owner's approval.
