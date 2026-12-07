@@ -129,16 +129,26 @@ What follows (the reviewer's required actions, summarised; the full list is in t
 8. Create a new versioned E0 file only after the new preregistration is approved and merged; compute every window end from its exact merge time.
 9. Make sure the old official workflow cannot accidentally produce an official result for the invalid attempt.
 10. Keep the missing-day diagnostic separate from the official evaluator and verdict path.
-11. Review the D_min analysis independently before any claim rests on it.
+11. Review the D_min analysis independently before any claim rests on it. (Status 2026-12-07: reviewed statically, **not approved**; F4 not verified; the script is not in `main`. See section 7.)
 12. Do not re-run Zero-Pip v2 scoring; continue its static review only.
 13. Continue public open-interest and long/short source research and storage design without a directional hypothesis.
 14. Do not touch `btc-decision-engine`.
 
 The reviewer asked that the evidence record be updated first and that the exact proposed file changes, version dependencies, test plan and new-E0 procedure be provided **for review before anything is built**. That proposal is a separate document handed to the reviewer (`2026-12-06 REG2 plan`); it is not implemented, and nothing is merged. PR #48 and any registration pull request wait for the owner's approval.
 
-## 7. D_min analysis (research only, after E0)
+## 7. D_min analysis (research only, after E0): reviewed statically 2026-12-07, NOT APPROVED
 
-At the owner's request a descriptive analysis of the Step 2 benchmark drawdown was run on public data (`2026-12-05-trend-dmin-analysis.md`). Its filters were written before the first run and the rule's own historical results were not an input. It found that the benchmark's drawdown was at least 0.30 in every historical 12-month window and at least 0.43 in every 24-month window, so 0.30 would never have stopped a decision; it found no better value (the pre-declared tie-breaker gave 0.35, practically identical); and that an exposure-matched no-skill strategy passes the Step 2 ratio test at every D, which makes Step 2 a risk-control check, not evidence of skill. D_min stays 0.30. Same author, not independently reviewed.
+At the owner's request a descriptive analysis of the Step 2 benchmark drawdown was run on public data (`2026-12-05-trend-dmin-analysis.md`). The run (`47433410458`, approximately `2026-12-04T21:56Z`) took place about 10 h 53 min after the original E0, but its input grid ended on `2026-12-03`, so **no daily bar closed after the original E0 was in the input**. The independent reviewer classified it on 2026-12-07 as `POST-E0 HISTORICAL DESCRIPTIVE DIAGNOSTIC — NOT A FORWARD PERFORMANCE OUTCOME`. It must never be used as confirmatory evidence in the new registration.
+
+What it showed, and what is not accepted:
+
+- The benchmark's drawdown in history was at least 0.30 in every 12-month window and at least 0.43 in every 24-month window of the data loaded (an F1 to F3 historical benchmark description, not reproduced at data level by anyone but its author).
+- The predeclared F1 to F3 screen returned **0.35**. `D_MIN` stays **0.30** by the owner's and the reviewer's recorded instruction, not because the analysis found 0.30; no claim that 0.30 is optimal; the analysis must not be used to optimise it.
+- The F4 no-skill random-timing result is **NOT VERIFIED** (the simulation zero-fills non-finite simulated returns, `np.nan_to_num`, and the effect was not measured). It is not evidence, and nothing here supports a claim about Step 2 being passed by random timing.
+- The script calls `paper_track`, which computes the rule's historical `R` and `Rb` arrays in memory; the script uses their finiteness only as a validity mask for an average exposure and reports no strategy return, cumulative return or drawdown of the rule.
+- The script is not merged into `main` and not approved as a research tool; its source, run and artifact are preserved and identified in the analysis record.
+
+Same author as the code; the reviewer's review was a static review of code, log and outputs and did not execute the script.
 
 ## 8. What this record does not claim
 
