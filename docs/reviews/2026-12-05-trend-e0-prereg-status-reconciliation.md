@@ -144,7 +144,7 @@ What it showed, and what is not accepted:
 
 - The benchmark's drawdown in history was at least 0.30 in every 12-month window and at least 0.43 in every 24-month window of the data loaded (an F1 to F3 historical benchmark description, not reproduced at data level by anyone but its author).
 - The predeclared F1 to F3 screen returned **0.35**. `D_MIN` stays **0.30** by the owner's and the reviewer's recorded instruction, not because the analysis found 0.30; no claim that 0.30 is optimal; the analysis must not be used to optimise it.
-- The F4 no-skill random-timing result is **NOT VERIFIED** (the simulation zero-fills non-finite simulated returns, `np.nan_to_num`, and the effect was not measured). It is not evidence, and nothing here supports a claim about Step 2 being passed by random timing.
+- The F4 no-skill random-timing result is **NOT VERIFIED** (the simulation applies `np.nan_to_num`, NumPy's default conversion: NaN becomes zero, while positive and negative infinity become large finite values; the affected observations and the effect were not measured). It is not evidence, and nothing here supports a claim about Step 2 being passed by random timing.
 - The script calls `paper_track`, which computes the rule's historical `R` and `Rb` arrays in memory; the script uses their finiteness only as a validity mask for an average exposure and reports no strategy return, cumulative return or drawdown of the rule.
 - The script is not merged into `main` and not approved as a research tool; its source, run and artifact are preserved and identified in the analysis record.
 
