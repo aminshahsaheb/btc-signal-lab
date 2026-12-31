@@ -306,6 +306,10 @@ class Identity(unittest.TestCase):
     def test_f02_the_evaluator_is_the_frozen_one_under_its_own_names(self):
         old = read("research/trend-setup/evaluate_trend_steps.py")
         new = read(REG2_EVAL)
+        self.assertEqual(sorted(SUBSTITUTIONS.items()), [  # exactly the declared rules, no more and no fewer
+            ("CODE_SHA256_EVAL.txt", "CODE_SHA256_EVAL_REG2.txt"), ("D_MIN.txt", "D_MIN_REG2.txt"), ("E0.txt", "E0_REG2.txt"),
+            ("PREREG_TREND_STEPS_v1.md", "PREREG_TREND_STEPS_v1_REG2.md"), ("evaluate-trend-steps-v1", "evaluate-trend-steps-v1-reg2"),
+            ("evaluate_trend_steps.py", "evaluate_trend_steps_reg2.py"), ("run-trend-eval.yml", "run-trend-eval-reg2.yml")])
         self.assertEqual(count_tokens(old, SUBSTITUTIONS), EVAL_COUNTS)
         self.assertEqual(substitute(old, SUBSTITUTIONS), new)
         reverse = {v: k for k, v in SUBSTITUTIONS.items()}

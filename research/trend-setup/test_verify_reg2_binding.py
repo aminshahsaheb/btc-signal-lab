@@ -165,7 +165,7 @@ class Binding(Case):
         for text in bad:
             with self.subTest(text=text[:40]):
                 (repo.root / BINDING_REL).write_text(text, newline="")
-                self.assert_refused(repo, "REG2_BINDING.txt")
+                self.assert_refused(repo, "REFUSED: REG2_BINDING.txt(:| must)")  # refused by the parser itself, not by a later check
 
     def test_b05_a_wrong_pull_request_number_is_refused(self):
         repo = self.repo()
@@ -318,6 +318,8 @@ class Binding(Case):
             cases["missing " + field] = answering(200, json.dumps(record).encode())
         for field, value in (("merged", "true"), ("merged", 1), ("base", None), ("base", "main"), ("merge_commit_sha", None), ("merged_at", None), ("head", {"sha": None}), ("head", [])):
             cases[f"type {field}={value!r}"] = answering(200, json.dumps(dict(good.record, **{field: value})).encode())
+        for status in (201, 202, 500):  # a complete and matching record under another status is still refused
+            cases[f"status {status} with a good body"] = answering(status, json.dumps(good.record).encode())
         for name, api in cases.items():
             with self.subTest(case=name):
                 self.assert_refused(repo, "REFUSED", api=api)
@@ -463,9 +465,9 @@ class Calendar(unittest.TestCase):
     def test_e04_the_length_formula_equals_the_counted_days(self):
         for e0_text_, ends, lengths in EXAMPLES:
             e0 = when(e0_text_)
-            for end, length in zip(ends, lengths):
-                with self.subTest(e0=e0_text_, end=end):
-                    self.assertEqual(len(counted_days(e0, when(end + "T00:00:00Z"))), length)
+            for months, length in zip((12, 24, 36), lengths):
+                with self.subTest(e0=e0_text_, months=months):
+                    self.assertEqual(len(counted_days(e0, B.window_end(e0.date(), months))), length)
 
     def test_e05_one_second_across_midnight_changes_the_date_and_the_ends(self):
         a, b = when("2023-12-31T23:59:59Z"), when("2024-01-01T00:00:00Z")
