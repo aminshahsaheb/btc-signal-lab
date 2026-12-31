@@ -1,0 +1,63 @@
+name: TREND-V1-REG2 synthetic verification
+# Pull-request CI for the TREND-V1-REG2 files: synthetic tests only, no market data. The test code makes no network request; the only network transfers are the
+# checkout, the pinned actions and the Python runtime they set up, and "pip install numpy==2.5.3". The tests are written by the author of the code, so a green run
+# is not an independent review and registers nothing.
+# The frozen evaluator tests adapted for REG2 (test_evaluate_trend_steps_reg2.py) run inside test_reg2_registration.py, which applies the stage rule of the plan.
+on:
+  pull_request:
+    paths:
+      - 'research/trend-setup/**'
+      - 'specs/trend-setup/**'
+      - '.github/workflows/run-trend-eval-reg2.yml'
+      - '.github/workflows/run-trend-diagnostic-reg2.yml'
+      - '.github/workflows/verify-trend-setup-v1-reg2.yml'
+      - '.github/workflows/verify-trend-setup-v1-reg2-runner.yml'
+      - '.github/workflows/run-trend-eval.yml'
+      - '.github/workflows/run-trend-setup-v1.yml'
+      - 'docs/reviews/TREND_V1_REG2_FINAL_PLAN.md'
+  push:
+    branches:
+      - main
+    paths:
+      - 'research/trend-setup/**'
+      - 'specs/trend-setup/**'
+      - '.github/workflows/run-trend-eval-reg2.yml'
+      - '.github/workflows/run-trend-diagnostic-reg2.yml'
+      - '.github/workflows/verify-trend-setup-v1-reg2.yml'
+      - '.github/workflows/verify-trend-setup-v1-reg2-runner.yml'
+      - '.github/workflows/run-trend-eval.yml'
+      - '.github/workflows/run-trend-setup-v1.yml'
+      - 'docs/reviews/TREND_V1_REG2_FINAL_PLAN.md'
+permissions:
+  contents: read
+concurrency:
+  group: trend-v1-reg2-verify-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  synthetic-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned numpy
+        run: python -I -B -m pip install numpy==2.5.3
+      - name: Frozen v0 and v1 hashes and the REG2 code hashes match their hash files
+        run: (cd research/trend-setup && sha256sum -c CODE_SHA256_V1.txt && sha256sum -c CODE_SHA256_EVAL_REG2.txt)
+      - name: v0 tests still pass (v0 is untouched)
+        run: python -I -B research/trend-setup/test_trendsetup.py
+      - name: v1 synthetic tests (v1 is untouched)
+        run: python -I -B research/trend-setup/test_trendsetup_v1.py
+      - name: Registration, identity and workflow tests (runs the adapted evaluator tests under the stage rule)
+        run: python -I -B research/trend-setup/test_reg2_registration.py
+      - name: Binding check tests (fake GitHub transport)
+        run: python -I -B research/trend-setup/test_verify_reg2_binding.py
+      - name: Recording runner tests (fake loader)
+        run: python -I -B research/trend-setup/test_run_official_reg2.py
+      - name: Frozen data behaviour tests
+        run: python -I -B research/trend-setup/test_frozen_data_behaviour_reg2.py
