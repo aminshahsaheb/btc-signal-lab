@@ -1,0 +1,153 @@
+name: TREND-V1-REG2 OFFICIAL evaluation (preregistered Step 2 or Step 3)
+# The only future official route to a TREND-V1-REG2 Step 2 or Step 3 verdict. Design: docs/reviews/TREND_V1_REG2_FINAL_PLAN.md, section 9.3.
+# This file registers nothing. Until the REG2 preregistration, E0_REG2.txt and REG2_BINDING.txt are on main it stops before it fetches any data.
+# Started by hand (workflow_dispatch) from main. It refuses to run if a registered file, the numpy version or an input file does not match; a window that has not
+# closed is refused by the evaluator. It evaluates nothing else and has no tunable input except the choice of step.
+# UNPROVEN: paper record under fixed cost assumptions; the verdict is the preregistered one and nothing more.
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: 'Which preregistered evaluation to run'
+        required: true
+        type: choice
+        options:
+          - step2-12
+          - step2-24
+          - step3
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: trend-eval-reg2-official
+  cancel-in-progress: false
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Official runs happen in this repository, from this workflow, on main, by hand
+        run: |
+          if [ "$GITHUB_REPOSITORY" != "aminshahsaheb/btc-signal-lab" ]; then
+            echo "The official evaluation runs only in aminshahsaheb/btc-signal-lab (this run is in ${GITHUB_REPOSITORY}). A run in a fork is never official."
+            exit 1
+          fi
+          if [ "$GITHUB_WORKFLOW_REF" != "aminshahsaheb/btc-signal-lab/.github/workflows/run-trend-eval-reg2.yml@refs/heads/main" ]; then
+            echo "The official evaluation runs only from the workflow aminshahsaheb/btc-signal-lab/.github/workflows/run-trend-eval-reg2.yml@refs/heads/main (this run is ${GITHUB_WORKFLOW_REF})."
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "The official evaluation runs only from refs/heads/main (this run is on ${GITHUB_REF}). Re-run it with the branch main."
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]; then
+            echo "The official evaluation is started by hand only (this run was started by ${GITHUB_EVENT_NAME})."
+            exit 1
+          fi
+          echo "GITHUB_SHA ${GITHUB_SHA}"
+          echo "GITHUB_WORKFLOW_SHA ${GITHUB_WORKFLOW_SHA}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install pinned numpy (the bootstrap stream is defined for this version only)
+        run: python -I -B -m pip install numpy==2.5.3
+      - name: Official inputs exist and are committed on this ref
+        run: |
+          test -f specs/trend-setup/E0_REG2.txt
+          test -f specs/trend-setup/D_MIN_REG2.txt
+          test -f specs/trend-setup/REG2_BINDING.txt
+          test -f specs/trend-setup/PREREG_TREND_STEPS_v1_REG2.md
+          echo "commit ${GITHUB_SHA}"; echo "ref ${GITHUB_REF}"
+          cat specs/trend-setup/E0_REG2.txt specs/trend-setup/D_MIN_REG2.txt specs/trend-setup/REG2_BINDING.txt
+      - name: Code and workflow hashes match the hash files and the preregistration
+        run: |
+          (cd research/trend-setup && sha256sum -c CODE_SHA256_V1.txt && sha256sum -c CODE_SHA256_EVAL_REG2.txt)
+          hashes=$(cut -d' ' -f1 research/trend-setup/CODE_SHA256_V1.txt research/trend-setup/CODE_SHA256_EVAL_REG2.txt)
+          test -n "$hashes"
+          for h in $hashes; do
+            test "${#h}" -eq 64
+            grep -q "$h" specs/trend-setup/PREREG_TREND_STEPS_v1_REG2.md
+          done
+          for f in .github/workflows/run-trend-eval-reg2.yml .github/workflows/run-trend-eval.yml; do
+            h=$(sha256sum "$f")
+            h=${h%% *}
+            test "${#h}" -eq 64
+            grep -q "$h" specs/trend-setup/PREREG_TREND_STEPS_v1_REG2.md
+          done
+      - name: The registered files and E0_REG2.txt correspond to the registration pull request (read-only GitHub API)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -I -B research/trend-setup/verify_reg2_binding.py
+      - name: Synthetic tests must pass first (no network; written by the author of the code)
+        run: |
+          python -I -B research/trend-setup/test_trendsetup.py
+          python -I -B research/trend-setup/test_trendsetup_v1.py
+          python -I -B research/trend-setup/test_evaluate_trend_steps_reg2.py
+          python -I -B research/trend-setup/test_reg2_registration.py
+          python -I -B research/trend-setup/test_verify_reg2_binding.py
+      - name: Official evaluation
+        env:
+          STEP: ${{ inputs.step }}
+        run: |
+          case "$STEP" in
+            step2-12) ARGS="step2 --window 12 --d-min-file specs/trend-setup/D_MIN_REG2.txt" ;;
+            step2-24) ARGS="step2 --window 24 --d-min-file specs/trend-setup/D_MIN_REG2.txt" ;;
+            step3)    ARGS="step3" ;;
+            *) echo "unknown step"; exit 1 ;;
+          esac
+          python -I -B research/trend-setup/run_official_reg2.py $ARGS --e0-file specs/trend-setup/E0_REG2.txt --out eval_reg2_official_out
+      - name: Step summary
+        if: always()
+        run: |
+          echo "commit ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+          for f in eval_reg2_official_out/eval_step2.md eval_reg2_official_out/eval_step3.md; do
+            if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
+          done
+          for f in eval_reg2_snapshot_out/manifest.json eval_reg2_official_out/eval_step2.json eval_reg2_official_out/eval_step2.md eval_reg2_official_out/eval_step3.json eval_reg2_official_out/eval_step3.md; do
+            if [ -f "$f" ]; then
+              line=$(sha256sum "$f")
+              echo "$line"
+              echo "$line" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+      - name: Upload the official verdict files
+        id: official
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trend-eval-reg2-official-${{ inputs.step }}-a${{ github.run_attempt }}
+          path: eval_reg2_official_out/
+          retention-days: 90
+      - name: Upload the input snapshot of the official run
+        id: snapshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trend-eval-reg2-snapshot-${{ inputs.step }}-a${{ github.run_attempt }}
+          path: eval_reg2_snapshot_out/
+          retention-days: 90
+      - name: Record artifact identity
+        if: always()
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          OFFICIAL_ID: ${{ steps.official.outputs.artifact-id }}
+          SNAPSHOT_ID: ${{ steps.snapshot.outputs.artifact-id }}
+          OFFICIAL_DIGEST: ${{ steps.official.outputs.artifact-digest }}
+          SNAPSHOT_DIGEST: ${{ steps.snapshot.outputs.artifact-digest }}
+        run: |
+          MANIFEST=""
+          if [ -f eval_reg2_snapshot_out/manifest.json ]; then
+            MANIFEST=$(sha256sum eval_reg2_snapshot_out/manifest.json)
+            MANIFEST=${MANIFEST%% *}
+          fi
+          BLOCK=$(printf '%s=%s\n' OFFICIAL_ARTIFACT_ID "$OFFICIAL_ID" SNAPSHOT_ARTIFACT_ID "$SNAPSHOT_ID" OFFICIAL_ARTIFACT_DIGEST "$OFFICIAL_DIGEST" SNAPSHOT_ARTIFACT_DIGEST "$SNAPSHOT_DIGEST" SNAPSHOT_MANIFEST_SHA256 "$MANIFEST" GITHUB_WORKFLOW_SHA "$GITHUB_WORKFLOW_SHA")
+          P=REG2-RECORD
+          echo "$P-BEGIN run=$RUN_ID attempt=$RUN_ATTEMPT"
+          echo "$BLOCK"
+          echo "$P-END run=$RUN_ID attempt=$RUN_ATTEMPT"
+          echo "$BLOCK" >> "$GITHUB_STEP_SUMMARY"
