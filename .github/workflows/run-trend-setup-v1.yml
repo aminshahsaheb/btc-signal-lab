@@ -17,6 +17,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: BLOCKED - attempt 1 of Trend v1 is closed; this workflow prints no forward record
+        run: |
+          echo "This workflow is permanently blocked and computes nothing."
+          echo "The first registration attempt (E0 2026-12-04T11:03:16Z) is NOT_REGISTERED_AT_E0 and its evaluation is NOT_AUTHORIZED."
+          echo "The only future official route is .github/workflows/run-trend-eval-reg2.yml, after TREND-V1-REG2 is registered and approved."
+          exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
